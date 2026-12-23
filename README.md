@@ -1,11 +1,21 @@
 # agentreplay
 
+<p align="center"><img src="docs/hero.svg" width="760" alt="agentreplay: replaying the recorded cassette gives SAME (exit 0); a changed agent that skips read_file gives CHANGED (exit 1) and fails 2 of 3 checks"></p>
 Did your agent change behaviour when you changed its prompt, its model or its code?
 
 agentreplay records what a tool-using agent sends to its LLM and its MCP servers,
 replays the run offline, and tests a changed agent against the recorded tool results.
 It compares what the agent *did* (which tools, with which arguments, in which order,
 and what it answered) and gives a verdict with an exit code CI can use.
+
+## Install
+
+```bash
+go install github.com/NAMAN-VERMA-02/agentreplay/cmd/agentreplay@latest
+```
+
+Or download a binary for Linux, macOS or Windows from the
+[releases page](https://github.com/NAMAN-VERMA-02/agentreplay/releases).
 
 ## Try it in one minute
 
