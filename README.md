@@ -236,6 +236,10 @@ bench/               the mutation benchmark
 scripts/             the Claude Code check
 ```
 
+## Contributing
+
+New here? Start with a [good first issue](https://github.com/NAMAN-VERMA-02/agentreplay/labels/good%20first%20issue). [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
+
 ## License
 
 Apache 2.0.
