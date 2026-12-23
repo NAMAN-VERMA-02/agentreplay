@@ -1,8 +1,8 @@
 // Package llmproxy records and replays LLM API calls at the HTTP layer.
 //
-// v1 supports non-streaming Anthropic Messages and OpenAI Chat Completions. Anything
-// else (streaming, the Responses API, unknown paths) gets HTTP 501 and an issue that
-// makes the run INCONCLUSIVE, so an SDK is never silently broken.
+// It supports Anthropic Messages and OpenAI Chat Completions, streaming or not. Anything
+// else (the Responses API, unknown paths) gets HTTP 501 and an issue that makes the run
+// INCONCLUSIVE, so an SDK is never silently broken.
 package llmproxy
 
 import (
@@ -10,7 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,9 +115,26 @@ func (p *Proxy) nextSeq(conn string) int {
 
 func refuse(w http.ResponseWriter, status int, kind, msg string) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Should-Retry", "false") // the SDKs retry a 409 or 5xx, and the answer won't change
 	w.WriteHeader(status)
 	b, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": kind, "message": msg}})
 	w.Write(b)
+}
+
+// dropClientIdentity removes the metadata.user_id that Claude Code sends: a JSON string
+// with the device id, the account id and a new session id for every run. It never
+// matches on replay and does not belong in a cassette. An application's own user_id,
+// which is an opaque string, stays.
+func dropClientIdentity(body any) {
+	m, _ := body.(map[string]any)
+	meta, _ := m["metadata"].(map[string]any)
+	id, _ := meta["user_id"].(string)
+	var parts struct {
+		Session string `json:"session_id"`
+	}
+	if json.Unmarshal([]byte(id), &parts) == nil && parts.Session != "" {
+		delete(meta, "user_id")
+	}
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -136,11 +156,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "agentreplay_bad_request", "body is not JSON")
 		return
 	}
-	if m, ok := v.(map[string]any); ok && m["stream"] == true {
-		p.issue(rt.conn, "unsupported_streaming", cassette.ClassInconclusive, "streaming responses are not supported in v1")
-		refuse(w, http.StatusNotImplemented, "agentreplay_unsupported", "agentreplay v1 does not support streaming; set stream=false")
-		return
-	}
+	dropClientIdentity(v)
 	proc := p.Pipe.ProcessValue(map[string]any{"path": rt.suffix, "body": v}, nil)
 	seq := p.nextSeq(rt.conn)
 	ev := &cassette.Event{SchemaVersion: cassette.SchemaVersion, RunID: p.RunID, ConnectionID: rt.conn,
@@ -170,7 +186,7 @@ func (p *Proxy) replay(w http.ResponseWriter, rt route, ev *cassette.Event) {
 	if !matched {
 		detail := fmt.Sprintf("call %d on %s has hash %s but the cassette has no more calls", ev.Seq, rt.conn, ev.RequestHash)
 		if want != nil {
-			detail = fmt.Sprintf("call %d on %s: expected %s (recorded %s), got %s", ev.Seq, rt.conn, want.RequestHash, want.ExchangeID, ev.RequestHash)
+			detail = fmt.Sprintf("call %d on %s does not match recorded %s: %s", ev.Seq, rt.conn, want.ExchangeID, firstDiff(want.Request, ev.Request))
 			ev.Meta = map[string]any{"expected_request": json.RawMessage(want.Request)}
 		}
 		p.issue(rt.conn, "divergence", cassette.ClassInconclusive, detail)
@@ -190,11 +206,77 @@ func (p *Proxy) replay(w http.ResponseWriter, rt route, ev *cassette.Event) {
 	var s string
 	if json.Unmarshal(stored.Body, &s) == nil { // upstream sent non-JSON; it was stored as a string
 		body = []byte(s)
+	} else if isStream(want.Request) && stored.Status == http.StatusOK {
+		b, err := renderStream(rt.protocol, stored.Body)
+		if err != nil {
+			p.issue(rt.conn, "bad_cassette", cassette.ClassInconclusive, want.ExchangeID+": "+err.Error())
+			refuse(w, http.StatusConflict, "agentreplay_bad_cassette", err.Error())
+			return
+		}
+		body = b
+		w.Header().Set("Content-Type", "text/event-stream")
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 	}
 	w.WriteHeader(stored.Status)
 	w.Write(body)
+}
+
+// firstDiff names the first field that differs between two stored (already redacted) requests.
+func firstDiff(recorded, got json.RawMessage) string {
+	a, errA := cassette.Decode(recorded)
+	b, errB := cassette.Decode(got)
+	if errA != nil || errB != nil {
+		return "the stored request is unreadable"
+	}
+	short := func(v any) string {
+		r := []rune(string(cassette.Canonical(v)))
+		if len(r) > 80 {
+			return string(r[:80]) + "..."
+		}
+		return string(r)
+	}
+	var walk func(a, b any, path string) string
+	walk = func(a, b any, path string) string {
+		switch x := a.(type) {
+		case map[string]any:
+			if y, ok := b.(map[string]any); ok {
+				keys := map[string]bool{}
+				for k := range x {
+					keys[k] = true
+				}
+				for k := range y {
+					keys[k] = true
+				}
+				for _, k := range slices.Sorted(maps.Keys(keys)) {
+					if d := walk(x[k], y[k], strings.TrimPrefix(path+"."+k, ".")); d != "" {
+						return d
+					}
+				}
+				return ""
+			}
+		case []any:
+			if y, ok := b.([]any); ok {
+				for i := range min(len(x), len(y)) {
+					if d := walk(x[i], y[i], path+"."+strconv.Itoa(i)); d != "" {
+						return d
+					}
+				}
+				if len(x) != len(y) {
+					return fmt.Sprintf("%s has %d items, recorded %d", path, len(y), len(x))
+				}
+				return ""
+			}
+		}
+		if string(cassette.Canonical(a)) == string(cassette.Canonical(b)) {
+			return ""
+		}
+		return fmt.Sprintf("%s is %s, recorded %s", path, short(b), short(a))
+	}
+	if d := walk(a, b, ""); d != "" {
+		return d
+	}
+	return "only fields that are redacted or ignored differ"
 }
 
 // hop-by-hop and length headers are rebuilt by net/http; Accept-Encoding is
@@ -209,7 +291,11 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, body [
 		refuse(w, http.StatusBadGateway, "agentreplay_no_upstream", "no upstream for "+rt.protocol)
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, base+rt.suffix, bytes.NewReader(body))
+	url := base + rt.suffix
+	if r.URL.RawQuery != "" {
+		url += "?" + r.URL.RawQuery
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		p.issue(rt.conn, "upstream_error", cassette.ClassInconclusive, "bad upstream URL")
 		refuse(w, http.StatusBadGateway, "agentreplay_upstream", "bad upstream URL")
@@ -228,6 +314,10 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, body [
 		return
 	}
 	defer resp.Body.Close()
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		p.relayStream(w, rt, resp, ev)
+		return
+	}
 	rb, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
 		p.issue(rt.conn, "upstream_error", cassette.ClassInconclusive, "reading upstream response failed")
@@ -245,6 +335,39 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, body [
 	}
 	w.WriteHeader(resp.StatusCode)
 	w.Write(rb)
+}
+
+// relayStream passes a streamed response to the agent as it arrives and stores the
+// message it adds up to.
+func (p *Proxy) relayStream(w http.ResponseWriter, rt route, resp *http.Response, ev *cassette.Event) {
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.WriteHeader(resp.StatusCode)
+	flush := http.NewResponseController(w)
+	var raw bytes.Buffer
+	buf := make([]byte, 32<<10)
+	var err error
+	for err == nil {
+		var n int
+		n, err = resp.Body.Read(buf)
+		if n > 0 {
+			raw.Write(buf[:n])
+			w.Write(buf[:n])
+			flush.Flush()
+		}
+		if raw.Len() > maxBody {
+			break
+		}
+	}
+	// A read error is not a failure by itself: agents may hang up right after the last
+	// event. assemble only accepts a stream that reached its end.
+	msg, err := assemble(rt.protocol, raw.Bytes())
+	if err != nil {
+		p.issue(rt.conn, "bad_stream", cassette.ClassInconclusive, ev.ExchangeID+": "+err.Error())
+		_ = p.Out.Write(ev) // no response: it can't be replayed, and the raw stream may hold secrets
+		return
+	}
+	ev.Response = cassette.Canonical(map[string]any{"status": resp.StatusCode, "body": p.Pipe.Red.Apply(msg)})
+	_ = p.Out.Write(ev)
 }
 
 // FinalText extracts the assistant text from a recorded LLM response.

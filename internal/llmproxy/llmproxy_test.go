@@ -99,6 +99,39 @@ func TestRecordThenReplayOffline(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeIdentityIsNotStoredOrMatched(t *testing.T) {
+	pipe, dir := setup(t)
+	var hits atomic.Int64
+	up := upstream(&hits)
+	defer up.Close()
+	body := func(userID string) string {
+		return `{"model":"m","metadata":{"user_id":` + userID + `},"messages":[{"role":"user","content":"first"}]}`
+	}
+	run := func(mode string, base []*cassette.Event, userID string) (int, string) {
+		path := filepath.Join(dir, mode+strings.Trim(userID[:4], `"{\`)+".jsonl")
+		w, _ := cassette.Create(path, true)
+		srv := httptest.NewServer(New(mode, "r", pipe, w, map[string]string{Anthropic: up.URL}, base))
+		status, _ := post(t, srv.URL, body(userID))
+		srv.Close()
+		w.Close()
+		return status, path
+	}
+	_, path := run("record", nil, `"{\"device_id\":\"dev-1\",\"account_uuid\":\"acc-1\",\"session_id\":\"s-1\"}"`)
+	raw, _ := os.ReadFile(path)
+	for _, s := range []string{"dev-1", "acc-1", "s-1"} {
+		if strings.Contains(string(raw), s) {
+			t.Errorf("%s reached the cassette", s)
+		}
+	}
+	base, _ := cassette.ReadFile(path)
+	if status, _ := run("replay", base, `"{\"device_id\":\"dev-2\",\"account_uuid\":\"\",\"session_id\":\"s-2\"}"`); status != http.StatusOK {
+		t.Errorf("a new session on another machine got %d, want 200", status)
+	}
+	if status, _ := run("replay", base, `"customer-7"`); status != http.StatusConflict {
+		t.Errorf("an application's own user_id got %d, want 409: it must still count", status)
+	}
+}
+
 func TestReplayDivergenceIsReported(t *testing.T) {
 	pipe, dir := setup(t)
 	var hits atomic.Int64
@@ -117,26 +150,30 @@ func TestReplayDivergenceIsReported(t *testing.T) {
 		t.Fatalf("divergent call got %d, want 409", status)
 	}
 	evs, _ := cassette.ReadFile(outPath)
+	for _, e := range evs {
+		if d := e.MetaString("detail"); e.MetaString("kind") == "divergence" && !strings.Contains(d, `body.model is "other-model", recorded "m"`) {
+			t.Fatalf("the divergence does not name the field that changed: %s", d)
+		}
+	}
 	if !hasIssue(evs, "divergence") {
 		t.Fatal("no divergence issue written")
 	}
 }
 
-func TestStreamingAndResponsesAPIAreRefused(t *testing.T) {
+func TestResponsesAPIIsRefused(t *testing.T) {
 	pipe, dir := setup(t)
 	outPath := filepath.Join(dir, "out.jsonl")
 	w, _ := cassette.Create(outPath, true)
 	p := New("record", "r", pipe, w, map[string]string{Anthropic: "http://127.0.0.1:1"}, nil)
 	srv := httptest.NewServer(p)
-	status, _ := post(t, srv.URL, `{"model":"m","stream":true,"messages":[]}`)
 	resp, _ := http.Post(srv.URL+"/v1/responses", "application/json", strings.NewReader(`{}`))
 	srv.Close()
 	w.Close()
-	if status != http.StatusNotImplemented || resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("got %d and %d, want 501 for both", status, resp.StatusCode)
+	if resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("got %d, want 501", resp.StatusCode)
 	}
 	evs, _ := cassette.ReadFile(outPath)
-	if !hasIssue(evs, "unsupported_streaming") || !hasIssue(evs, "unsupported_endpoint") {
+	if !hasIssue(evs, "unsupported_endpoint") {
 		t.Fatal("unsupported features were not recorded as issues")
 	}
 	if p.Outbound() != 0 {
