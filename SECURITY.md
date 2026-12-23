@@ -13,6 +13,10 @@ What agentreplay does about it:
 - Before anything is written, every string is scanned for common credential formats
   (`sk-…`, GitHub and Slack tokens, AWS key ids, bearer tokens, PEM private key headers),
   and each match is replaced with `hmac:<fingerprint>`.
+- Claude Code sends your device id and account id in `metadata.user_id`. That field is
+  dropped before anything is stored. Any other `user_id` is kept; add a path rule for it.
+- Streamed answers are joined before they are scanned, so a credential split across two
+  chunks is still found. A stream that cannot be read to its end is not stored at all.
 - `--redact rules.yaml` adds your own regexes (`patterns`) and JSON paths (`paths`,
   `*` matches any key or index). A path rule replaces the whole value.
 - A fingerprint is HMAC-SHA256 with the key in `AGENTREPLAY_HMAC_KEY`. Two requests
