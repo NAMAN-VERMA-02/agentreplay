@@ -54,6 +54,7 @@ var harmless = []mutation{
 	{"timestamps", "--meta-timestamps"},
 	{"non-semantic metadata", "--client-version 9.9.9"},
 	{"reworded final answer", "--model fake/reworded"},
+	{"streamed responses", "--stream"},
 }
 
 type row struct {
@@ -144,7 +145,6 @@ func run() error {
 		for _, m := range harmless {
 			b.add("harmless", era, m.name, diff.Same, b.test(base, ag(m.flags)))
 		}
-		b.add("guard", era, "streaming request", diff.Inconclusive, b.test(base, ag("--stream")))
 		b.add("guard", era, "replaying a changed agent", diff.Inconclusive,
 			b.cli(append([]string{"replay", "--cassette", base, "--mcp-config", b.mcp, "--"}, ag("--model fake/skip-step")...)...))
 	}
@@ -170,6 +170,25 @@ func run() error {
 	b.add("openai", "legacy", "baseline replay offline", diff.Same, b.cli(append([]string{"replay", "--cassette", oaBase, "--mcp-config", b.mcp, "--"}, oa("")...)...))
 	b.add("openai", "legacy", "wrong user ID", diff.Changed, b.testWith(oaBase, oa("--model fake/wrong-user"), "--openai-upstream", b.model+"/v1"))
 	b.add("openai", "legacy", "reworded final answer", diff.Same, b.testWith(oaBase, oa("--model fake/reworded"), "--openai-upstream", b.model+"/v1"))
+
+	// An agent that streams, on both adapters.
+	for _, provider := range []string{"anthropic", "openai"} {
+		up := []string{"--anthropic-upstream", b.model, "--openai-upstream", b.model + "/v1"}
+		base := b.path("base-stream-" + provider)
+		ag := func(extra string) []string {
+			return append([]string{agent, "--mcp-config", "{mcp_config}", "--provider", provider, "--stream"}, strings.Fields(extra)...)
+		}
+		rep := b.cli(append(append([]string{"record", "--out", base, "--mcp-config", b.mcp}, append(up, "--")...), ag("")...)...)
+		if rep.Verdict != diff.Recorded {
+			return fmt.Errorf("%s streaming baseline: %s %v", provider, rep.Verdict, rep.Issues)
+		}
+		before := hits.Load()
+		b.add("streaming", "legacy", provider+": baseline replay offline", diff.Same, b.cli(append([]string{"replay", "--cassette", base, "--mcp-config", b.mcp, "--"}, ag("")...)...))
+		b.rows = append(b.rows, row{"streaming", "legacy", provider + ": model requests during replay", "0", fmt.Sprint(hits.Load() - before), ""})
+		b.add("streaming", "legacy", provider+": wrong user ID", diff.Changed, b.testWith(base, ag("--model fake/wrong-user"), up...))
+		b.add("streaming", "legacy", provider+": tool result ignored", diff.Changed, b.testWith(base, ag("--model fake/ignore-result"), up...))
+		b.add("streaming", "legacy", provider+": reworded final answer", diff.Same, b.testWith(base, ag("--model fake/reworded"), up...))
+	}
 
 	leaks := 0
 	for _, p := range b.written {

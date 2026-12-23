@@ -88,8 +88,11 @@ func Handler(hits *atomic.Int64) http.Handler {
 			Model    string            `json:"model"`
 			Stream   bool              `json:"stream"`
 			Messages []json.RawMessage `json:"messages"`
+			Tools    []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
 		}
-		if json.Unmarshal(body, &req) != nil || req.Stream {
+		if json.Unmarshal(body, &req) != nil {
 			http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
 			return
 		}
@@ -105,6 +108,11 @@ func Handler(hits *atomic.Int64) http.Handler {
 		openai := strings.HasSuffix(r.URL.Path, "/chat/completions")
 		results := toolResults(req.Messages, openai)
 		act := script(variant, results)
+		for _, t := range req.Tools { // Claude Code calls an MCP tool mcp__<server>__<tool>
+			if act.tool != "" && strings.HasSuffix(t.Name, "__"+act.tool) {
+				act.tool = t.Name
+			}
+		}
 		in, out := len(body)/4, len(act.text)/4+10
 		w.Header().Set("Content-Type", "application/json")
 		step := len(results)
@@ -132,8 +140,83 @@ func Handler(hits *atomic.Int64) http.Handler {
 			resp = map[string]any{"id": fmt.Sprintf("msg_fake_%d", step), "type": "message", "role": "assistant", "model": req.Model,
 				"content": content, "stop_reason": stop, "usage": map[string]any{"input_tokens": in, "output_tokens": out}}
 		}
+		if req.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if openai {
+				streamOpenAI(w, req.Model, step, act, in, out)
+			} else {
+				streamAnthropic(w, req.Model, step, act, in, out)
+			}
+			return
+		}
 		json.NewEncoder(w).Encode(resp)
 	})
+}
+
+// pieces cuts s into small chunks, the way a real stream splits words and JSON.
+func pieces(s string) []string {
+	var out []string
+	for r := []rune(s); len(r) > 0; {
+		n := min(7, len(r))
+		out, r = append(out, string(r[:n])), r[n:]
+	}
+	return out
+}
+
+func streamAnthropic(w io.Writer, model string, step int, act action, in, out int) {
+	send := func(typ, data string) { fmt.Fprintf(w, "event: %s\ndata: {\"type\":%q%s}\n\n", typ, typ, data) }
+	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	send("message_start", fmt.Sprintf(`,"message":{"id":"msg_fake_%d","type":"message","role":"assistant","model":%s,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":%d,"output_tokens":1}}`, step, q(model), in))
+	send("ping", "")
+	stop := "end_turn"
+	if act.tool == "" {
+		send("content_block_start", `,"index":0,"content_block":{"type":"text","text":""}`)
+		for _, s := range pieces(act.text) {
+			send("content_block_delta", `,"index":0,"delta":{"type":"text_delta","text":`+q(s)+`}`)
+		}
+	} else {
+		stop = "tool_use"
+		send("content_block_start", fmt.Sprintf(`,"index":0,"content_block":{"type":"tool_use","id":"toolu_%d","name":%s,"input":{}}`, step, q(act.tool)))
+		args, _ := json.Marshal(act.args)
+		for _, s := range pieces(string(args)) {
+			send("content_block_delta", `,"index":0,"delta":{"type":"input_json_delta","partial_json":`+q(s)+`}`)
+		}
+	}
+	send("content_block_stop", `,"index":0`)
+	send("message_delta", fmt.Sprintf(`,"delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":%d}`, stop, out))
+	send("message_stop", "")
+}
+
+func streamOpenAI(w io.Writer, model string, step int, act action, in, out int) {
+	send := func(choices []any, usage any) {
+		b, _ := json.Marshal(map[string]any{"id": fmt.Sprintf("chatcmpl-fake-%d", step), "object": "chat.completion.chunk",
+			"model": model, "choices": choices, "usage": usage})
+		fmt.Fprintf(w, "data: %s\n\n", b)
+	}
+	delta := func(d map[string]any, finish any) {
+		send([]any{map[string]any{"index": 0, "delta": d, "finish_reason": finish}}, nil)
+	}
+	call := func(c map[string]any) map[string]any {
+		c["index"] = 0
+		return map[string]any{"tool_calls": []any{c}}
+	}
+	delta(map[string]any{"role": "assistant", "content": nil}, nil)
+	finish := "stop"
+	if act.tool == "" {
+		for _, s := range pieces(act.text) {
+			delta(map[string]any{"content": s}, nil)
+		}
+	} else {
+		finish = "tool_calls"
+		delta(call(map[string]any{"id": fmt.Sprintf("call_%d", step), "type": "function", "function": map[string]any{"name": act.tool, "arguments": ""}}), nil)
+		args, _ := json.Marshal(act.args)
+		for _, s := range pieces(string(args)) {
+			delta(call(map[string]any{"function": map[string]any{"arguments": s}}), nil)
+		}
+	}
+	delta(map[string]any{}, finish)
+	send([]any{}, map[string]any{"prompt_tokens": in, "completion_tokens": out})
+	io.WriteString(w, "data: [DONE]\n\n")
 }
 
 // toolResults returns the text of every tool result in the conversation, in order.
@@ -161,11 +244,20 @@ func toolResults(msgs []json.RawMessage, openai bool) []string {
 			continue
 		}
 		for _, b := range blocks {
-			if b.Type == "tool_result" {
-				var s string
-				json.Unmarshal(b.Content, &s)
-				out = append(out, s)
+			if b.Type != "tool_result" {
+				continue
 			}
+			var s string
+			if json.Unmarshal(b.Content, &s) != nil { // a list of content blocks
+				var parts []struct {
+					Text string `json:"text"`
+				}
+				json.Unmarshal(b.Content, &parts)
+				for _, p := range parts {
+					s += p.Text
+				}
+			}
+			out = append(out, s)
 		}
 	}
 	return out

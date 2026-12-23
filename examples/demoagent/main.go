@@ -31,7 +31,7 @@ var (
 	idStyle       = flag.String("rpc-ids", "int", "harmless: JSON-RPC id style, int or string")
 	metaTimestamp = flag.Bool("meta-timestamps", false, "harmless: add a timestamp to each tools/call _meta")
 	clientVersion = flag.String("client-version", "1.0.0", "harmless: client version sent to the server")
-	stream        = flag.Bool("stream", false, "request a streaming response (unsupported by agentreplay v1)")
+	stream        = flag.Bool("stream", false, "ask the model for streaming responses")
 )
 
 func main() {
@@ -288,7 +288,70 @@ func post(url string, headers map[string]string, body any, out any) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("LLM returned %d: %s", resp.StatusCode, rb)
 	}
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		return json.Unmarshal(collect(string(rb)), out)
+	}
 	return json.Unmarshal(rb, out)
+}
+
+// collect adds up a streamed text or tool-call answer from either provider.
+func collect(body string) []byte {
+	var kind, id, name, text, args string
+	openai := false
+	for _, line := range strings.Split(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var e struct {
+			ContentBlock struct{ Type, ID, Name string } `json:"content_block"`
+			Delta        struct {
+				Text        string `json:"text"`
+				PartialJSON string `json:"partial_json"`
+			} `json:"delta"`
+			Choices []struct {
+				Delta struct {
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						ID       string                           `json:"id"`
+						Function struct{ Name, Arguments string } `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &e) != nil {
+			continue // [DONE]
+		}
+		if e.ContentBlock.Type != "" {
+			kind, id, name = e.ContentBlock.Type, e.ContentBlock.ID, e.ContentBlock.Name
+		}
+		text, args = text+e.Delta.Text, args+e.Delta.PartialJSON
+		for _, c := range e.Choices {
+			openai = true
+			text += c.Delta.Content
+			for _, tc := range c.Delta.ToolCalls {
+				if tc.ID != "" {
+					kind, id, name = "tool_use", tc.ID, tc.Function.Name
+				}
+				args += tc.Function.Arguments
+			}
+		}
+	}
+	block := map[string]any{"type": "text", "text": text}
+	if kind == "tool_use" {
+		block = map[string]any{"type": kind, "id": id, "name": name, "input": json.RawMessage(args)}
+	}
+	var msg any = map[string]any{"content": []any{block}}
+	if openai {
+		m := map[string]any{"content": text}
+		if kind == "tool_use" {
+			m = map[string]any{"content": nil, "tool_calls": []any{map[string]any{"id": id, "type": "function",
+				"function": map[string]any{"name": name, "arguments": args}}}}
+		}
+		msg = map[string]any{"choices": []any{map[string]any{"message": m}}}
+	}
+	b, _ := json.Marshal(msg)
+	return b
 }
 
 func env(k, def string) string {
