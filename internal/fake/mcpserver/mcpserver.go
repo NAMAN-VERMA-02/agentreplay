@@ -44,13 +44,13 @@ type server struct {
 	outMu  sync.Mutex
 	out    io.Writer
 	legacy atomic.Bool
-	ticket atomic.Int64
+	ticket *atomic.Int64
 	wg     sync.WaitGroup
 }
 
 // Serve answers newline-delimited JSON-RPC on in/out until in closes.
 func Serve(in io.Reader, out io.Writer) error {
-	s := &server{out: out}
+	s := &server{out: out, ticket: new(atomic.Int64)}
 	br := bufio.NewReaderSize(in, 1<<20)
 	for {
 		line, err := br.ReadBytes('\n')

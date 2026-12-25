@@ -22,9 +22,20 @@ type harness struct {
 	out  chan map[string]any
 	done chan error
 	path string
+	w    *cassette.Writer
+}
+
+func (h *harness) note(kind, detail string) {
+	h.w.Write(cassette.NewIssue("r", "mcp-files", kind, cassette.ClassInconclusive, detail))
 }
 
 func start(t *testing.T, mode string, era Era, base []*cassette.Event) *harness {
+	t.Helper()
+	return startWith(t, mode, era, base, nil)
+}
+
+// startWith records from up, or from the fake stdio server when up is nil.
+func startWith(t *testing.T, mode string, era Era, base []*cassette.Event, up *Upstream) *harness {
 	t.Helper()
 	pipe, err := cassette.NewPipeline([]byte("k"), redact.Rules{}.WithDefaults())
 	if err != nil {
@@ -36,11 +47,11 @@ func start(t *testing.T, mode string, era Era, base []*cassette.Event) *harness 
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.w = w
 	cinR, cinW := io.Pipe()
 	coutR, coutW := io.Pipe()
 	h.in = cinW
-	var up *Upstream
-	if mode == "record" {
+	if mode == "record" && up == nil {
 		sinR, sinW := io.Pipe()
 		soutR, soutW := io.Pipe()
 		go func() { mcpserver.Serve(sinR, soutW); soutW.Close() }()

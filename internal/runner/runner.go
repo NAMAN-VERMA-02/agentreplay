@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/NAMAN-VERMA-02/agentreplay/internal/cassette"
 	"github.com/NAMAN-VERMA-02/agentreplay/internal/diff"
 	"github.com/NAMAN-VERMA-02/agentreplay/internal/llmproxy"
+	"github.com/NAMAN-VERMA-02/agentreplay/internal/mcpproxy"
 	"github.com/NAMAN-VERMA-02/agentreplay/internal/redact"
 )
 
@@ -47,11 +49,58 @@ type MCPConfig struct {
 	MCPServers map[string]MCPServer `json:"mcpServers"`
 }
 
-// MCPServer is one stdio server entry.
+// MCPServer is one server entry: a command to start, or the URL of a running server.
 type MCPServer struct {
-	Command string            `json:"command"`
+	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
+	Type    string            `json:"type,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+func (s MCPServer) check() error {
+	switch s.Type {
+	case "", "stdio", "http", "streamable-http", "streamable_http", "streamableHttp":
+	default:
+		return fmt.Errorf("transport %q is not supported (want stdio or http)", s.Type)
+	}
+	if (s.Command == "") == (s.URL == "") {
+		return errors.New("needs either a command or a url")
+	}
+	return nil
+}
+
+var envRef = regexp.MustCompile(`\$\{(\w+)(:-[^}]*)?\}`)
+
+// expandEnv replaces ${VAR} and ${VAR:-default}, the way agents read their MCP config.
+func expandEnv(s string) (string, error) {
+	var err error
+	out := envRef.ReplaceAllStringFunc(s, func(ref string) string {
+		m := envRef.FindStringSubmatch(ref)
+		if v := os.Getenv(m[1]); v != "" {
+			return v
+		}
+		if m[2] == "" {
+			err = fmt.Errorf("%s is not set", m[1])
+		}
+		return strings.TrimPrefix(m[2], ":-")
+	})
+	return out, err
+}
+
+// httpServer resolves the URL and headers of a server entry.
+func (s MCPServer) httpServer() (h mcpproxy.HTTPServer, err error) {
+	if h.URL, err = expandEnv(s.URL); err != nil {
+		return h, err
+	}
+	h.Headers = map[string]string{}
+	for k, v := range s.Headers {
+		if h.Headers[k], err = expandEnv(v); err != nil {
+			return h, fmt.Errorf("header %s: %w", k, err)
+		}
+	}
+	return h, nil
 }
 
 // Run executes the agent once in the given mode and returns the verdict.
@@ -283,8 +332,11 @@ func writeShimConfig(o Options, tmp, runID string, rules redact.Rules) (string, 
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	for _, name := range names {
+	for i, name := range names {
 		s := cfg.MCPServers[name]
+		if err := s.check(); err != nil {
+			return "", nil, fmt.Errorf("MCP server %s: %w", name, err)
+		}
 		part := filepath.Join(tmp, "mcp-"+name+".jsonl")
 		parts = append(parts, part)
 		args := append(append([]string{}, o.ShimCmd[1:]...), "--mode", o.Mode, "--conn", "mcp-"+name, "--run-id", runID,
@@ -293,7 +345,20 @@ func writeShimConfig(o Options, tmp, runID string, rules redact.Rules) (string, 
 			abs, _ := filepath.Abs(o.Baseline)
 			args = append(args, "--baseline", abs)
 		}
-		args = append(append(args, "--", s.Command), s.Args...)
+		if s.URL == "" {
+			args = append(append(args, "--", s.Command), s.Args...)
+		} else if o.Mode == "record" { // the headers can hold credentials, so they go through a file, not the command line
+			h, err := s.httpServer()
+			if err != nil {
+				return "", nil, fmt.Errorf("MCP server %s: %w", name, err)
+			}
+			file := filepath.Join(tmp, fmt.Sprintf("http-%d.json", i))
+			b, _ := json.Marshal(h)
+			if err := os.WriteFile(file, b, 0o600); err != nil {
+				return "", nil, err
+			}
+			args = append(args, "--http", file)
+		}
 		out.MCPServers[name] = MCPServer{Command: o.ShimCmd[0], Args: args, Env: s.Env}
 	}
 	path := filepath.Join(tmp, "mcp.json")
