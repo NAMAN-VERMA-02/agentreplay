@@ -10,7 +10,7 @@ What agentreplay does about it:
 
 - HTTP headers are never written, so `Authorization`, `x-api-key` and similar never
   reach a cassette. The same goes for the headers of an MCP server over HTTP.
-- Before anything is written, every string is scanned for common credential formats
+- Before anything is written, every string and object key is scanned for common credential formats
   (`sk-…`, GitHub and Slack tokens, AWS key ids, bearer tokens, PEM private key headers),
   and each match is replaced with `hmac:<fingerprint>`.
 - Claude Code sends your device id and account id in `metadata.user_id`. That field is
@@ -18,7 +18,13 @@ What agentreplay does about it:
 - Streamed answers are joined before they are scanned, so a credential split across two
   chunks is still found. A stream that cannot be read to its end is not stored at all.
 - `--redact rules.yaml` adds your own regexes (`patterns`) and JSON paths (`paths`,
-  `*` matches any key or index). A path rule replaces the whole value.
+  `*` matches any key or index). A path rule replaces the whole value. Paths start at
+  `body.` for LLM requests and answers, and at `params.` or `result.` for MCP. A value that
+  comes back later, for example in `body.messages.…` of the next request, needs a rule for
+  that place too.
+- Your own `patterns` are stored encrypted with the same key, because a pattern can be the
+  secret itself. Cassettes written by v0.3.0 and older hold them in the clear.
+- When an MCP server does not start, only the name of its program is stored, not its arguments.
 - A fingerprint is HMAC-SHA256 with the key in `AGENTREPLAY_HMAC_KEY`. Two requests
   that differ only in a secret still hash differently, but the secret is not stored.
   The cassette holds a key check value, never the key. Replaying with a missing or
@@ -37,7 +43,9 @@ What it does **not** do:
   intended; replay is not meant to hand secrets back.
 - During a run the HMAC key is written to a temporary file (mode 0600) so MCP server
   processes started by the agent can read it. While recording, so are the URL and headers
-  of MCP servers over HTTP. The files are deleted when the run ends.
+  of MCP servers over HTTP. The files are deleted when the run ends, also after Ctrl-C. If
+  agentreplay itself is killed, delete the `agentreplay-*` folder in your temporary
+  directory.
 
 ## Reporting a problem
 

@@ -189,3 +189,54 @@ func hasIssue(evs []*cassette.Event, kind string) bool {
 	}
 	return false
 }
+
+// One path rule has to cover an answer whether it is streamed or not.
+func TestPathRuleCoversTheAnswer(t *testing.T) {
+	pipe, err := cassette.NewPipeline([]byte("k"), redact.Rules{Paths: []string{"body.content.*.input.password"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, answer := range map[string]string{
+		"application/json": `{"content":[{"type":"tool_use","id":"t","name":"login","input":{"password":"hunter2"}}]}`,
+		"text/event-stream": `event: message_start
+data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"login","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"password\":\"hun"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"ter2\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`} {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", kind)
+			io.WriteString(w, answer)
+		}))
+		path := filepath.Join(t.TempDir(), "c.jsonl")
+		w, _ := cassette.Create(path, true)
+		srv := httptest.NewServer(New("record", "r", pipe, w, map[string]string{Anthropic: up.URL}, nil))
+		_, got := post(t, srv.URL, `{"model":"m","stream":true,"messages":[]}`)
+		srv.Close()
+		up.Close()
+		w.Close()
+		raw, _ := os.ReadFile(path)
+		if got != answer {
+			t.Errorf("%s: the agent did not get the original answer: %s", kind, got)
+		}
+		if strings.Contains(string(raw), "hunter2") || !strings.Contains(string(raw), `"password":"hmac:`) {
+			t.Errorf("%s: %s", kind, raw)
+		}
+	}
+}

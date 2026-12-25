@@ -5,13 +5,17 @@
 package redact
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,6 +27,7 @@ const KeyEnv = "AGENTREPLAY_HMAC_KEY"
 var DefaultPatterns = []string{
 	`sk-[A-Za-z0-9_\-]{16,}`,             // OpenAI and Anthropic style keys
 	`gh[pousr]_[A-Za-z0-9]{20,}`,         // GitHub tokens
+	`github_pat_[A-Za-z0-9_]{20,}`,       // GitHub fine-grained tokens
 	`xox[abprs]-[A-Za-z0-9\-]{10,}`,      // Slack tokens
 	`AKIA[0-9A-Z]{16}`,                   // AWS access key ids
 	`(?i)bearer\s+[A-Za-z0-9._\-]{16,}`,  // bearer tokens pasted into text
@@ -31,7 +36,7 @@ var DefaultPatterns = []string{
 
 // Rules are stored in the cassette header so replay applies exactly the same ones.
 type Rules struct {
-	// Patterns are regexes; every match inside any string is replaced.
+	// Patterns are regexes; every match inside any string or object key is replaced.
 	Patterns []string `json:"patterns,omitempty" yaml:"patterns"`
 	// Paths are dotted JSON paths ("*" matches any key or index); the whole value is replaced.
 	Paths []string `json:"paths,omitempty" yaml:"paths"`
@@ -51,6 +56,72 @@ func (r Rules) WithDefaults() Rules {
 	}
 	r.Patterns = pats
 	return r
+}
+
+// Seal returns r without the user's own patterns, and those patterns encrypted with
+// the key. A user pattern can be the secret itself, so it must not be readable in a
+// cassette; replay needs the same key anyway. sealed is empty if there are none.
+func (r Rules) Seal(key []byte) (public Rules, sealed string, err error) {
+	var own []string
+	public = r
+	public.Patterns = nil
+	for _, p := range r.Patterns {
+		if slices.Contains(DefaultPatterns, p) {
+			public.Patterns = append(public.Patterns, p)
+		} else {
+			own = append(own, p)
+		}
+	}
+	if own == nil {
+		return public, "", nil
+	}
+	plain, err := json.Marshal(own)
+	if err != nil {
+		return Rules{}, "", err
+	}
+	aead, err := sealer(key)
+	if err != nil {
+		return Rules{}, "", err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	rand.Read(nonce)
+	return public, hex.EncodeToString(aead.Seal(nonce, nonce, plain, nil)), nil
+}
+
+// Unseal is the reverse of Seal.
+func (r Rules) Unseal(key []byte, sealed string) (Rules, error) {
+	if sealed == "" {
+		return r, nil
+	}
+	aead, err := sealer(key)
+	if err != nil {
+		return Rules{}, err
+	}
+	bad := errors.New("the redaction patterns in the cassette header cannot be decrypted")
+	b, err := hex.DecodeString(sealed)
+	if err != nil || len(b) < aead.NonceSize() {
+		return Rules{}, bad
+	}
+	plain, err := aead.Open(nil, b[:aead.NonceSize()], b[aead.NonceSize():], nil)
+	if err != nil {
+		return Rules{}, bad
+	}
+	var own []string
+	if json.Unmarshal(plain, &own) != nil {
+		return Rules{}, bad
+	}
+	r.Patterns = append(slices.Clone(r.Patterns), own...)
+	return r, nil
+}
+
+func sealer(key []byte) (cipher.AEAD, error) {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte("agentreplay-seal"))
+	block, err := aes.NewCipher(h.Sum(nil))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
 }
 
 // Redactor applies Rules with a key.
@@ -92,18 +163,23 @@ func mac(key []byte, s string) string {
 }
 
 // Apply returns a redacted copy of a decoded JSON value.
-func (r *Redactor) Apply(v any) any { return r.walk(v, nil) }
+func (r *Redactor) Apply(v any) any { return r.walk(v, nil, 0) }
+
+// ApplyBody is Apply for the body of an LLM response. Requests are stored with their
+// body under "body", so a path rule matches here with that prefix, and without it.
+func (r *Redactor) ApplyBody(v any) any { return r.walk(v, []string{"body"}, 1) }
 
 // fingerprintRe matches values that are already fingerprints. In replay the agent
 // echoes fingerprints it received from replayed responses; redacting them again
 // would change the hash and break matching.
 var fingerprintRe = regexp.MustCompile(`^hmac:[0-9a-f]{32}$`)
 
-func (r *Redactor) walk(v any, path []string) any {
+// walk redacts v, which sits at path. Path rules may leave out the first prefix segments.
+func (r *Redactor) walk(v any, path []string, prefix int) any {
 	if s, ok := v.(string); ok && fingerprintRe.MatchString(s) {
 		return s
 	}
-	if r.pathMatches(path) {
+	if r.pathMatches(path) || prefix > 0 && r.pathMatches(path[prefix:]) {
 		if s, ok := v.(string); ok {
 			return r.Fingerprint(s)
 		}
@@ -114,23 +190,30 @@ func (r *Redactor) walk(v any, path []string) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, val := range t {
-			out[k] = r.walk(val, append(path, k))
+			out[r.text(k)] = r.walk(val, append(path, k), prefix)
 		}
 		return out
 	case []any:
 		out := make([]any, len(t))
 		for i, val := range t {
-			out[i] = r.walk(val, append(path, strconv.Itoa(i)))
+			out[i] = r.walk(val, append(path, strconv.Itoa(i)), prefix)
 		}
 		return out
 	case string:
-		for _, re := range r.patterns {
-			t = re.ReplaceAllStringFunc(t, r.Fingerprint)
-		}
-		return t
+		return r.text(t)
 	default:
 		return v
 	}
+}
+
+func (r *Redactor) text(s string) string {
+	if fingerprintRe.MatchString(s) {
+		return s
+	}
+	for _, re := range r.patterns {
+		s = re.ReplaceAllStringFunc(s, r.Fingerprint)
+	}
+	return s
 }
 
 func (r *Redactor) pathMatches(path []string) bool {

@@ -21,6 +21,10 @@ import (
 // SchemaVersion is bumped on any incompatible change to Event.
 const SchemaVersion = 1
 
+// SealedVersion marks a header with sealed patterns. A build that cannot read them
+// must refuse the cassette: it would redact less than the user asked for.
+const SealedVersion = 2
+
 // Event types.
 const (
 	Header          = "header"
@@ -71,6 +75,8 @@ type HeaderMeta struct {
 	Mode     string       `json:"mode"`
 	KeyCheck string       `json:"key_check"`
 	Rules    redact.Rules `json:"rules"`
+	// SealedPatterns are the user's own patterns, encrypted (see redact.Rules.Seal).
+	SealedPatterns string `json:"sealed_patterns,omitempty"`
 }
 
 // Writer appends events to a file; safe for concurrent use.
@@ -132,7 +138,7 @@ func Read(r io.Reader) ([]*Event, error) {
 			if jerr := json.Unmarshal(b, &e); jerr != nil {
 				return nil, fmt.Errorf("cassette line %d: %w", line, jerr)
 			}
-			if e.SchemaVersion != SchemaVersion {
+			if e.SchemaVersion != SchemaVersion && !(e.SchemaVersion == SealedVersion && e.EventType == Header) {
 				return nil, fmt.Errorf("cassette line %d: schema_version %d, this build reads %d", line, e.SchemaVersion, SchemaVersion)
 			}
 			out = append(out, &e)
