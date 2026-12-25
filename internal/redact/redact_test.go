@@ -130,6 +130,10 @@ func TestDefaultPatternsRespectWordBoundaries(t *testing.T) {
 		"'" + secret + "'",
 		"API_KEY=" + secret,
 		"token:" + secret,
+		"url%3D" + secret,
+		`first line\n` + secret, // an escaped line break in nested JSON
+		"\x1b[31m" + secret,
+		"MY_" + secret,
 	}
 	for _, s := range contexts {
 		got := r.Apply(s).(string)
