@@ -173,6 +173,32 @@ func run(ctx context.Context, o Options) (diff.Report, error) {
 		return diff.Report{}, err
 	}
 
+	// Reserve the destination before starting the agent so a bad path cannot
+	// waste a run. Keep the exclusive file open until the cassette is written.
+	var output *cassette.Writer
+	var outputInfo os.FileInfo
+	if o.Out != "" {
+		output, err = cassette.Create(o.Out, true)
+		if err != nil {
+			return diff.Report{}, fmt.Errorf("could not create --out: %w", err)
+		}
+		outputInfo, err = output.Stat()
+		if err != nil {
+			output.Close()
+			return diff.Report{}, fmt.Errorf("could not inspect --out: %w", err)
+		}
+		defer func() {
+			if output == nil {
+				return
+			}
+			output.Close()
+			// Do not remove a different file if the destination was replaced.
+			if current, err := os.Lstat(o.Out); err == nil && os.SameFile(outputInfo, current) {
+				os.Remove(o.Out)
+			}
+		}()
+	}
+
 	tmp, err := os.MkdirTemp("", "agentreplay-")
 	if err != nil {
 		return diff.Report{}, err
@@ -276,17 +302,19 @@ func run(ctx context.Context, o Options) (diff.Report, error) {
 	// round-trip through JSON so meta numbers look the same as when read from disk
 	events = normalizeEvents(events)
 
-	if o.Out != "" {
-		w, err := cassette.Create(o.Out, true)
-		if err != nil {
-			return diff.Report{}, err
+	if output != nil {
+		if current, err := os.Lstat(o.Out); err != nil || !os.SameFile(outputInfo, current) {
+			return diff.Report{}, errors.New("--out was removed or replaced during the run")
 		}
 		for _, e := range events {
-			w.Write(e)
+			if err := output.Write(e); err != nil {
+				return diff.Report{}, fmt.Errorf("could not write --out: %w", err)
+			}
 		}
-		if err := w.Close(); err != nil {
-			return diff.Report{}, err
+		if err := output.Close(); err != nil {
+			return diff.Report{}, fmt.Errorf("could not close --out: %w", err)
 		}
+		output = nil
 	}
 
 	var rep diff.Report
