@@ -46,8 +46,11 @@ func assemble(protocol string, raw []byte) (any, error) {
 		}
 		events = append(events, m)
 	}
-	if protocol == OpenAI {
+	switch protocol {
+	case OpenAI:
 		return assembleOpenAI(events, done)
+	case Responses:
+		return assembleResponses(events)
 	}
 	return assembleAnthropic(events)
 }
@@ -224,25 +227,37 @@ func assembleOpenAI(events []obj, done bool) (any, error) {
 	return out, nil
 }
 
-// mergeToolCall adds one tool call delta: names and ids are set, arguments grow.
+// mergeToolCall adds one tool call delta: names and ids are set, arguments grow, and
+// provider extras such as Gemini's extra_content are kept.
 func mergeToolCall(calls map[string]obj, delta obj) {
 	idx := fmt.Sprint(delta["index"])
 	call := calls[idx]
 	if call == nil {
-		call = obj{"type": "function", "function": obj{"name": "", "arguments": ""}}
+		call = obj{"type": "function"}
 		calls[idx] = call
 	}
-	for _, k := range []string{"id", "type"} {
-		if s := str(delta[k]); s != "" {
-			call[k] = s
+	for k, v := range delta {
+		switch k {
+		case "index":
+		case "function", "custom":
+			d, _ := v.(obj)
+			fn, _ := call[k].(obj)
+			if fn == nil {
+				fn = obj{"name": "", map[string]string{"function": "arguments", "custom": "input"}[k]: ""}
+				call[k] = fn
+			}
+			for f, x := range d {
+				if f != "name" {
+					appendTo(fn, f, x)
+				} else if str(x) != "" {
+					fn[f] = x
+				}
+			}
+		default:
+			if v != nil && v != "" {
+				call[k] = v
+			}
 		}
-	}
-	if f, ok := delta["function"].(obj); ok {
-		fn := call["function"].(obj)
-		if s := str(f["name"]); s != "" {
-			fn["name"] = s
-		}
-		appendTo(fn, "arguments", f["arguments"])
 	}
 }
 
@@ -269,9 +284,12 @@ func renderStream(protocol string, body []byte) ([]byte, error) {
 		return nil, errors.New("the stored body is not a JSON object")
 	}
 	var out bytes.Buffer
-	if protocol == OpenAI {
+	switch protocol {
+	case OpenAI:
 		renderOpenAI(&out, msg)
-	} else {
+	case Responses:
+		renderResponses(&out, msg)
+	default:
 		renderAnthropic(&out, msg)
 	}
 	return out.Bytes(), nil

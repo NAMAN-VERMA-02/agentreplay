@@ -160,13 +160,13 @@ func TestReplayDivergenceIsReported(t *testing.T) {
 	}
 }
 
-func TestResponsesAPIIsRefused(t *testing.T) {
+func TestUnknownEndpointIsRefused(t *testing.T) {
 	pipe, dir := setup(t)
 	outPath := filepath.Join(dir, "out.jsonl")
 	w, _ := cassette.Create(outPath, true)
 	p := New("record", "r", pipe, w, map[string]string{Anthropic: "http://127.0.0.1:1"}, nil)
 	srv := httptest.NewServer(p)
-	resp, _ := http.Post(srv.URL+"/v1/responses", "application/json", strings.NewReader(`{}`))
+	resp, _ := http.Post(srv.URL+"/v1/embeddings", "application/json", strings.NewReader(`{}`))
 	srv.Close()
 	w.Close()
 	if resp.StatusCode != http.StatusNotImplemented {

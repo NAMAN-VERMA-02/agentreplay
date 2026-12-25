@@ -1,7 +1,7 @@
 // Package llmproxy records and replays LLM API calls at the HTTP layer.
 //
-// It supports Anthropic Messages and OpenAI Chat Completions, streaming or not. Anything
-// else (the Responses API, unknown paths) gets HTTP 501 and an issue that makes the run
+// It supports Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, streaming
+// or not. Anything else (fetching a stored response, unknown paths) gets HTTP 501 and an issue that makes the run
 // INCONCLUSIVE, so an SDK is never silently broken.
 package llmproxy
 
@@ -26,9 +26,10 @@ import (
 const (
 	Anthropic = "anthropic_messages"
 	OpenAI    = "openai_chat"
+	Responses = "openai_responses"
 )
 
-// Connection ids: each protocol is one logical lane, matched in arrival order.
+// Connection ids: each provider is one logical lane, matched in arrival order.
 const (
 	ConnAnthropic = "llm-anthropic"
 	ConnOpenAI    = "llm-openai"
@@ -46,6 +47,8 @@ func routeFor(path string) (route, bool) {
 		return route{Anthropic, ConnAnthropic, "/v1/messages"}, true
 	case "/v1/chat/completions", "/chat/completions":
 		return route{OpenAI, ConnOpenAI, "/chat/completions"}, true
+	case "/v1/responses", "/responses":
+		return route{Responses, ConnOpenAI, "/responses"}, true
 	}
 	return route{}, false
 }
@@ -406,6 +409,25 @@ func FinalText(e *cassette.Event) string {
 		if len(b.Choices) > 0 {
 			return b.Choices[0].Message.Content
 		}
+	case Responses:
+		var b struct {
+			Output []struct {
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"output"`
+		}
+		json.Unmarshal(stored.Body, &b)
+		var parts []string
+		for _, item := range b.Output {
+			for _, c := range item.Content {
+				if c.Type == "output_text" {
+					parts = append(parts, c.Text)
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
 	}
 	return ""
 }

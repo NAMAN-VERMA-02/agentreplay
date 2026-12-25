@@ -80,7 +80,7 @@ func runMode(mode string, args []string) int {
 		return 3
 	}
 	o := runner.Options{Mode: mode, Out: *out, RedactPath: *redactF, MCPConfig: *mcpConfig,
-		Upstream: map[string]string{llmproxy.Anthropic: *anthropic, llmproxy.OpenAI: *openai},
+		Upstream: map[string]string{llmproxy.Anthropic: *anthropic, llmproxy.OpenAI: *openai, llmproxy.Responses: *openai},
 		Agent:    fs.Args(), Key: []byte(os.Getenv(redact.KeyEnv)), Timeout: *timeout, AgentOut: os.Stderr}
 	switch mode {
 	case "replay":

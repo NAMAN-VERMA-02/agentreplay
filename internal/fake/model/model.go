@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -78,7 +79,7 @@ func script(variant string, results []string) action {
 	return action{text: final}
 }
 
-// Handler serves /v1/messages (Anthropic) and /v1/chat/completions (OpenAI).
+// Handler serves /v1/messages (Anthropic), /v1/chat/completions and /v1/responses (OpenAI).
 // hits counts every request, so tests can prove replay never reached it.
 func Handler(hits *atomic.Int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +89,7 @@ func Handler(hits *atomic.Int64) http.Handler {
 			Model    string            `json:"model"`
 			Stream   bool              `json:"stream"`
 			Messages []json.RawMessage `json:"messages"`
+			Input    json.RawMessage   `json:"input"` // Responses: a string or a list of items
 			Tools    []struct {
 				Name string `json:"name"`
 			} `json:"tools"`
@@ -106,7 +108,11 @@ func Handler(hits *atomic.Int64) http.Handler {
 			return
 		}
 		openai := strings.HasSuffix(r.URL.Path, "/chat/completions")
+		responses := strings.HasSuffix(r.URL.Path, "/responses")
 		results := toolResults(req.Messages, openai)
+		if responses {
+			results = functionOutputs(req.Input)
+		}
 		act := script(variant, results)
 		for _, t := range req.Tools { // Claude Code calls an MCP tool mcp__<server>__<tool>
 			if act.tool != "" && strings.HasSuffix(t.Name, "__"+act.tool) {
@@ -117,7 +123,24 @@ func Handler(hits *atomic.Int64) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		step := len(results)
 		var resp any
-		if openai {
+		if responses {
+			item := map[string]any{"type": "message", "id": fmt.Sprintf("msg_%d", step), "role": "assistant", "status": "completed",
+				"content": []any{map[string]any{"type": "output_text", "text": act.text, "annotations": []any{}}}}
+			if act.tool != "" {
+				a, _ := json.Marshal(act.args)
+				item = map[string]any{"type": "function_call", "id": fmt.Sprintf("fc_%d", step), "call_id": fmt.Sprintf("call_%d", step),
+					"name": act.tool, "arguments": string(a), "status": "completed"}
+			}
+			resp = map[string]any{"id": fmt.Sprintf("resp_fake_%d", step), "object": "response", "created_at": 1, "status": "completed",
+				"model": req.Model, "output": []any{item}, "parallel_tool_calls": true, "tool_choice": "auto", "tools": []any{},
+				"usage": map[string]any{"input_tokens": in, "output_tokens": out, "total_tokens": in + out,
+					"input_tokens_details": map[string]any{"cached_tokens": 0}, "output_tokens_details": map[string]any{"reasoning_tokens": 0}}}
+			if req.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				streamResponses(w, resp.(map[string]any), item)
+				return
+			}
+		} else if openai {
 			msg := map[string]any{"role": "assistant", "content": nil}
 			finish := "tool_calls"
 			if act.tool == "" {
@@ -217,6 +240,54 @@ func streamOpenAI(w io.Writer, model string, step int, act action, in, out int) 
 	delta(map[string]any{}, finish)
 	send([]any{}, map[string]any{"prompt_tokens": in, "completion_tokens": out})
 	io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func streamResponses(w io.Writer, resp, item map[string]any) {
+	n := 0
+	send := func(typ string, data map[string]any) {
+		data["type"], data["sequence_number"] = typ, n
+		n++
+		b, _ := json.Marshal(data)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", typ, b)
+	}
+	with := func(m map[string]any, k string, v any) map[string]any {
+		c := maps.Clone(m)
+		c[k] = v
+		return c
+	}
+	send("response.created", map[string]any{"response": with(resp, "output", []any{})})
+	if args, ok := item["arguments"].(string); ok {
+		send("response.output_item.added", map[string]any{"output_index": 0, "item": with(item, "arguments", "")})
+		for _, s := range pieces(args) {
+			send("response.function_call_arguments.delta", map[string]any{"item_id": item["id"], "output_index": 0, "delta": s})
+		}
+	} else {
+		part := item["content"].([]any)[0].(map[string]any)
+		send("response.output_item.added", map[string]any{"output_index": 0, "item": with(item, "content", []any{})})
+		send("response.content_part.added", map[string]any{"item_id": item["id"], "output_index": 0, "content_index": 0, "part": with(part, "text", "")})
+		for _, s := range pieces(part["text"].(string)) {
+			send("response.output_text.delta", map[string]any{"item_id": item["id"], "output_index": 0, "content_index": 0, "delta": s, "logprobs": []any{}})
+		}
+	}
+	send("response.output_item.done", map[string]any{"output_index": 0, "item": item})
+	send("response.completed", map[string]any{"response": resp})
+}
+
+// functionOutputs returns the tool results in a Responses input, in order.
+func functionOutputs(input json.RawMessage) []string {
+	var items []struct {
+		Type   string `json:"type"`
+		Output any    `json:"output"`
+	}
+	json.Unmarshal(input, &items) // a plain string input has none
+	var out []string
+	for _, it := range items {
+		if it.Type == "function_call_output" {
+			s, _ := it.Output.(string)
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // toolResults returns the text of every tool result in the conversation, in order.

@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	provider      = flag.String("provider", "anthropic", "anthropic or openai")
+	provider      = flag.String("provider", "anthropic", "anthropic, openai (Chat Completions) or responses (OpenAI Responses)")
 	model         = flag.String("model", "fake/baseline", "model name")
 	mcpConfig     = flag.String("mcp-config", os.Getenv("AGENTREPLAY_MCP_CONFIG"), "MCP config file ({\"mcpServers\": ...})")
 	era           = flag.String("era", "legacy", "MCP era: legacy (initialize) or modern (2026-07-28)")
@@ -83,6 +83,9 @@ func run() (string, error) {
 	}
 	if *provider == "openai" {
 		return loopOpenAI(c, tools)
+	}
+	if *provider == "responses" {
+		return loopResponses(c, tools)
 	}
 	return loopAnthropic(c, tools)
 }
@@ -298,6 +301,7 @@ func post(url string, headers map[string]string, body any, out any) error {
 func collect(body string) []byte {
 	var kind, id, name, text, args string
 	openai := false
+	var final json.RawMessage // the last Responses event carries the whole answer
 	for _, line := range strings.Split(body, "\n") {
 		data, ok := strings.CutPrefix(line, "data: ")
 		if !ok {
@@ -319,6 +323,12 @@ func collect(body string) []byte {
 				} `json:"delta"`
 			} `json:"choices"`
 		}
+		var whole struct {
+			Response json.RawMessage `json:"response"`
+		}
+		if json.Unmarshal([]byte(data), &whole) == nil && whole.Response != nil {
+			final = whole.Response
+		}
 		if json.Unmarshal([]byte(data), &e) != nil {
 			continue // [DONE]
 		}
@@ -336,6 +346,9 @@ func collect(body string) []byte {
 				args += tc.Function.Arguments
 			}
 		}
+	}
+	if final != nil {
+		return final
 	}
 	block := map[string]any{"type": "text", "text": text}
 	if kind == "tool_use" {
@@ -455,6 +468,54 @@ func loopOpenAI(c *mcpClient, tools []tool) (string, error) {
 		for _, tc := range msg.ToolCalls {
 			out, _ := c.callTool(tc.Function.Name, json.RawMessage(tc.Function.Arguments))
 			messages = append(messages, map[string]any{"role": "tool", "tool_call_id": tc.ID, "content": out})
+		}
+	}
+	return "", errors.New("no answer after 12 turns")
+}
+
+func loopResponses(c *mcpClient, tools []tool) (string, error) {
+	url := strings.TrimSuffix(env("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/") + "/responses"
+	headers := map[string]string{"Authorization": "Bearer " + os.Getenv("OPENAI_API_KEY")}
+	var defs []any
+	for _, t := range tools {
+		defs = append(defs, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "parameters": t.InputSchema})
+	}
+	input := []any{map[string]any{"role": "user", "content": *prompt}}
+	for range 12 {
+		body := map[string]any{"model": *model, "instructions": system, "input": input, "tools": defs, "store": false}
+		if *stream {
+			body["stream"] = true
+		}
+		var resp struct {
+			Output []json.RawMessage `json:"output"`
+		}
+		if err := post(url, headers, body, &resp); err != nil {
+			return "", err
+		}
+		answer, called := "", false
+		for _, raw := range resp.Output {
+			var item struct {
+				Type      string `json:"type"`
+				CallID    string `json:"call_id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+				Content   []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			json.Unmarshal(raw, &item)
+			input = append(input, raw)
+			if item.Type == "function_call" {
+				called = true
+				out, _ := c.callTool(item.Name, json.RawMessage(item.Arguments))
+				input = append(input, map[string]any{"type": "function_call_output", "call_id": item.CallID, "output": out})
+			}
+			for _, p := range item.Content {
+				answer += p.Text
+			}
+		}
+		if !called {
+			return answer, nil
 		}
 	}
 	return "", errors.New("no answer after 12 turns")
