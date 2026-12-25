@@ -170,7 +170,7 @@ def main():
             command += ["--", sys.executable, __file__, "agent", api, f"fake/{script}"] + (["{mcp_config}"] if mcp else [])
             p = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8")
             verdict = p.stdout.split(" ", 1)[0]
-            print("ok   " if verdict == want else "WRONG", f"{label}: {verdict}", flush=True)
+            print(f"{'ok   ' if verdict == want else 'WRONG'} {label}: {verdict}\n", end="", flush=True)  # one write: two threads print
             if verdict != want:
                 print(p.stdout + p.stderr)
                 failed.append(label)
