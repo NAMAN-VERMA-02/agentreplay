@@ -1,8 +1,16 @@
 # agentreplay
 
-<p align="center"><img src="docs/hero.svg" width="760" alt="agentreplay: replaying the recorded cassette gives SAME (exit 0); a changed agent that skips read_file gives CHANGED (exit 1) and fails 2 of 3 checks"></p>
+**Your agent still gives the right answer. agentreplay checks if it still does the work.**
 
-Did your agent change behaviour when you changed its prompt, its model or its code?
+<p align="center"><img src="docs/demo.gif" width="860" alt="Terminal demo. One good run of an agent is recorded. A changed agent then gives the same final answer, but agentreplay reports CHANGED with exit code 1, because the agent never called read_file."></p>
+
+<p align="center"><sub>Real output, shortened; <code>...</code> stands for the flags shown in <a href="#try-it-in-one-minute">Try it in one minute</a>.</sub></p>
+
+| | |
+|---|---|
+| **The problem** | You change a prompt, a model or some code. The answer looks fine, but the agent skipped a step or used the wrong user ID. |
+| **What you do** | Record one good run. After each change, run `agentreplay test` with the same command. No SDK to add. |
+| **What you get** | `SAME` or `CHANGED`, the exact tool call that differs, and an exit code for CI. |
 
 agentreplay records what a tool-using agent sends to its LLM and its MCP servers,
 replays the run offline, and tests a changed agent against the recording.
@@ -284,6 +292,18 @@ examples/            demo agent, fake model and fake MCP binaries, example polic
 bench/               the mutation benchmark
 scripts/             checks with the real Claude Code CLI and the real Python SDKs
 ```
+
+## Feedback
+
+Tried it on your own project? Which agent did you record, and was the verdict right?
+
+- What worked, and what failed?
+- What was confusing?
+- What would make you keep using it?
+
+[Answer in an issue](https://github.com/NAMAN-VERMA-02/agentreplay/issues/new?title=Feedback%3A%20&body=%2A%2AWhat%20did%20you%20run%20it%20on%3F%2A%2A%0A%0A%2A%2AWhat%20worked%3F%2A%2A%0A%0A%2A%2AWhat%20failed%20or%20was%20confusing%3F%2A%2A%0A%0A%2A%2AWhat%20would%20make%20you%20keep%20using%20it%3F%2A%2A%0A). Two lines are enough, and "I gave up at step 2" is a useful answer.
+
+If agentreplay caught a change you would have missed, a star helps other people find it.
 
 ## Contributing
 
