@@ -14,7 +14,7 @@ Claude Code CLI:
 
 ```console
 $ scripts/claude-code.sh        # needs `claude`; fake model, fake key, no cost
-2.1.310 (Claude Code)
+2.1.358 (Claude Code)
 ok    record
 ok    replay offline: SAME
 ok    replay with another model: INCONCLUSIVE
@@ -22,6 +22,9 @@ ok    test reworded: SAME
 ok    test wrong-user: CHANGED
 ok    test skip-step: CHANGED
 ok    test ignore-result: CHANGED
+ok    older MCP server: record
+ok    older MCP server: replay offline: SAME
+ok    older MCP server: test wrong-user: CHANGED
 ```
 
 ## Install
@@ -233,7 +236,8 @@ parse, drop volatile fields, redact, canonical JSON (sorted keys), SHA-256.
   claimed deterministic.
 - In `test` mode tools match on tool name and canonical arguments. Per-request
   `_meta` and ids don't count.
-- The MCP era is detected from each connection's first message. Replaying a cassette
+- The MCP era is detected from each connection's first message. A client that knows both
+  eras asks `server/discover` first; if it then falls back to `initialize`, the connection is legacy. Replaying a cassette
   in the other era is INCONCLUSIVE.
 
 ## Secrets
