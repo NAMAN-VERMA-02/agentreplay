@@ -101,3 +101,53 @@ func TestSealHidesOnlyTheUsersPatterns(t *testing.T) {
 		t.Errorf("default rules changed: %v %q", same, sealed)
 	}
 }
+
+func TestDefaultPatternsRespectWordBoundaries(t *testing.T) {
+	r, err := New([]byte("k"), Rules{}.WithDefaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ordinary := []string{
+		"risk-assessment-report-2026.txt",
+		"task-runner-pipeline-2026.yaml",
+		"disk-usage-metrics-2026.log",
+		"desk-booking-system-2026.json",
+		"high_risk-assessment-report-2026",
+	}
+	for _, s := range ordinary {
+		got := r.Apply(s).(string)
+		if got != s {
+			t.Errorf("ordinary word %q was redacted to %q", s, got)
+		}
+	}
+
+	secret := "sk-ABCDEFGHIJKLMNOPQRSTUV"
+	contexts := []string{
+		secret,
+		"key " + secret,
+		`"` + secret + `"`,
+		"'" + secret + "'",
+		"API_KEY=" + secret,
+		"token:" + secret,
+	}
+	for _, s := range contexts {
+		got := r.Apply(s).(string)
+		if strings.Contains(got, secret) || !strings.Contains(got, "hmac:") {
+			t.Errorf("secret in %q was not redacted: %q", s, got)
+		}
+	}
+}
+
+func TestLegacyRecordingPatternsStillApply(t *testing.T) {
+	// Cassette headers store their own pattern list; older unanchored patterns must keep working.
+	legacyRules := Rules{Patterns: []string{`sk-[A-Za-z0-9_\-]{16,}`}}
+	r, err := New([]byte("k"), legacyRules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.Apply("risk-assessment-report-2026.txt").(string)
+	if !strings.HasPrefix(got, "rihmac:") {
+		t.Errorf("expected legacy cassette pattern to still apply, got %q", got)
+	}
+}

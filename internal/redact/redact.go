@@ -25,13 +25,13 @@ const KeyEnv = "AGENTREPLAY_HMAC_KEY"
 
 // DefaultPatterns catch common credential formats in any string value.
 var DefaultPatterns = []string{
-	`sk-[A-Za-z0-9_\-]{16,}`,             // OpenAI and Anthropic style keys
-	`gh[pousr]_[A-Za-z0-9]{20,}`,         // GitHub tokens
-	`github_pat_[A-Za-z0-9_]{20,}`,       // GitHub fine-grained tokens
-	`xox[abprs]-[A-Za-z0-9\-]{10,}`,      // Slack tokens
-	`AKIA[0-9A-Z]{16}`,                   // AWS access key ids
-	`(?i)bearer\s+[A-Za-z0-9._\-]{16,}`,  // bearer tokens pasted into text
-	`-----BEGIN [A-Z ]*PRIVATE KEY-----`, // PEM private key headers
+	`\bsk-[A-Za-z0-9_\-]{16,}`,             // OpenAI and Anthropic style keys
+	`\bgh[pousr]_[A-Za-z0-9]{20,}`,         // GitHub tokens
+	`\bgithub_pat_[A-Za-z0-9_]{20,}`,       // GitHub fine-grained tokens
+	`\bxox[abprs]-[A-Za-z0-9\-]{10,}`,      // Slack tokens
+	`\bAKIA[0-9A-Z]{16}`,                   // AWS access key ids
+	`(?i)\bbearer\s+[A-Za-z0-9._\-]{16,}`,  // bearer tokens pasted into text
+	`-----BEGIN [A-Z ]*PRIVATE KEY-----`,   // PEM private key headers
 }
 
 // Rules are stored in the cassette header so replay applies exactly the same ones.
