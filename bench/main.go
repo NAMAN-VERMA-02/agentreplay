@@ -31,7 +31,10 @@ var (
 	mdOut   = flag.String("md", "", "also write the results as Markdown to this file")
 )
 
-const apiKey = "sk-ant-PLANTEDAPIKEY0000000000"
+const (
+	apiKey   = "sk-ant-PLANTEDAPIKEY0000000000"
+	mcpToken = "planted-mcp-token" // matches no redaction pattern: it must never be written at all
+)
 
 type mutation struct{ name, flags string }
 
@@ -171,8 +174,8 @@ func run() error {
 	b.add("openai", "legacy", "wrong user ID", diff.Changed, b.testWith(oaBase, oa("--model fake/wrong-user"), "--openai-upstream", b.model+"/v1"))
 	b.add("openai", "legacy", "reworded final answer", diff.Same, b.testWith(oaBase, oa("--model fake/reworded"), "--openai-upstream", b.model+"/v1"))
 
-	// An agent that streams, on both adapters.
-	for _, provider := range []string{"anthropic", "openai"} {
+	// An agent that streams, on every adapter.
+	for _, provider := range []string{"anthropic", "openai", "responses"} {
 		up := []string{"--anthropic-upstream", b.model, "--openai-upstream", b.model + "/v1"}
 		base := b.path("base-stream-" + provider)
 		ag := func(extra string) []string {
@@ -190,10 +193,60 @@ func run() error {
 		b.add("streaming", "legacy", provider+": reworded final answer", diff.Same, b.testWith(base, ag("--model fake/reworded"), up...))
 	}
 
+	// Function tools: the agent starts its server itself, so agentreplay sees no MCP traffic,
+	// only what the model asks for. No policy, so the comparison alone has to catch it.
+	for _, provider := range []string{"anthropic", "openai", "responses"} {
+		up := []string{"--anthropic-upstream", b.model, "--openai-upstream", b.model + "/v1"}
+		base := b.path("base-functions-" + provider)
+		ag := func(extra string) []string {
+			return append([]string{agent, "--mcp-config", b.mcp, "--provider", provider}, strings.Fields(extra)...)
+		}
+		try := func(extra string) diff.Report {
+			return b.cli(append(append(append([]string{"test", "--baseline", base, "--out", b.path("cand")}, up...), "--"), ag(extra)...)...)
+		}
+		rep := b.cli(append(append(append([]string{"record", "--out", base}, up...), "--"), ag("")...)...)
+		if rep.Verdict != diff.Recorded {
+			return fmt.Errorf("%s function tools baseline: %s %v", provider, rep.Verdict, rep.Issues)
+		}
+		b.add("functions", "-", provider+": baseline replay", diff.Same, b.cli(append([]string{"replay", "--cassette", base, "--"}, ag("")...)...))
+		b.add("functions", "-", provider+": wrong user ID", diff.Changed, try("--model fake/wrong-user"))
+		b.add("functions", "-", provider+": required step skipped", diff.Changed, try("--model fake/skip-step"))
+		b.add("functions", "-", provider+": reworded final answer", diff.Same, try("--model fake/reworded"))
+	}
+	b.add("guard", "-", "agent that never reaches the proxy", diff.Inconclusive,
+		b.cli("record", "--out", b.path("empty"), "--", b.bin, "help"))
+
+	// The same MCP server over Streamable HTTP, behind a token.
+	mln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	go http.Serve(mln, mcpserver.HTTPHandler(mcpToken))
+	os.Setenv("BENCH_MCP_TOKEN", mcpToken)
+	stdioMCP := b.mcp
+	b.mcp = filepath.Join(dir, "mcp-http.json")
+	cfg, _ = json.Marshal(map[string]any{"mcpServers": map[string]any{"files": map[string]any{"type": "http",
+		"url": "http://" + mln.Addr().String(), "headers": map[string]any{"Authorization": "Bearer ${BENCH_MCP_TOKEN}"}}}})
+	os.WriteFile(b.mcp, cfg, 0o600)
+	for _, era := range []string{"legacy", "modern"} {
+		base := b.path("base-http-" + era)
+		ag := func(extra string) []string {
+			return append([]string{agent, "--mcp-config", "{mcp_config}", "--era", era}, strings.Fields(extra)...)
+		}
+		rep := b.cli(append([]string{"record", "--out", base, "--mcp-config", b.mcp, "--anthropic-upstream", b.model, "--"}, ag("")...)...)
+		if rep.Verdict != diff.Recorded {
+			return fmt.Errorf("%s HTTP baseline: %s %v", era, rep.Verdict, rep.Issues)
+		}
+		b.add("mcp over http", era, "baseline replay offline", diff.Same, b.cli(append([]string{"replay", "--cassette", base, "--mcp-config", b.mcp, "--"}, ag("")...)...))
+		b.add("mcp over http", era, "wrong user ID", diff.Changed, b.test(base, ag("--model fake/wrong-user")))
+		b.add("mcp over http", era, "reworded final answer", diff.Same, b.test(base, ag("--model fake/reworded")))
+	}
+	b.mcp = stdioMCP
+
 	leaks := 0
 	for _, p := range b.written {
 		raw, _ := os.ReadFile(p)
-		for _, s := range []string{apiKey, mcpserver.Secret} {
+		for _, s := range []string{apiKey, mcpserver.Secret, mcpToken} {
 			if strings.Contains(string(raw), s) {
 				leaks++
 			}
