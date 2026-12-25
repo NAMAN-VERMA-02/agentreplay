@@ -44,13 +44,15 @@ type server struct {
 	outMu  sync.Mutex
 	out    io.Writer
 	legacy atomic.Bool
+	old    bool // does not know server/discover, like servers from before 2026-07-28
 	ticket *atomic.Int64
 	wg     sync.WaitGroup
 }
 
-// Serve answers newline-delimited JSON-RPC on in/out until in closes.
-func Serve(in io.Reader, out io.Writer) error {
-	s := &server{out: out, ticket: new(atomic.Int64)}
+// Serve answers newline-delimited JSON-RPC on in/out until in closes. An old server
+// speaks only the legacy era.
+func Serve(in io.Reader, out io.Writer, old bool) error {
+	s := &server{out: out, ticket: new(atomic.Int64), old: old}
 	br := bufio.NewReaderSize(in, 1<<20)
 	for {
 		line, err := br.ReadBytes('\n')
@@ -99,6 +101,10 @@ func (s *server) handle(line []byte) {
 		s.result(msg.ID, map[string]any{"protocolVersion": "2025-11-25",
 			"capabilities": map[string]any{"tools": map[string]any{"listChanged": true}},
 			"serverInfo":   map[string]any{"name": "fakemcp", "version": "1.0.0"}})
+		return
+	}
+	if s.old && !s.legacy.Load() {
+		s.fail(msg.ID, -32601, "method not found: "+msg.Method)
 		return
 	}
 	if !s.legacy.Load() { // modern: every request carries its version and capabilities

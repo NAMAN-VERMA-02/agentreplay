@@ -18,7 +18,7 @@ go build -o "$native/" ./cmd/agentreplay ./examples/fakemodel ./examples/fakemcp
 echo "{\"mcpServers\":{\"files\":{\"command\":\"$native/fakemcp$exe\"}}}" >"$dir/mcp.json"
 "$dir/fakemodel$exe" -addr 127.0.0.1:8797 >/dev/null 2>&1 &
 trap 'kill $! 2>/dev/null; rm -rf "$dir"' EXIT
-sleep 1
+for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/8797) 2>/dev/null && break; sleep 0.2; done
 
 failed=0
 check() { # check <expected exit> <label> <model> <agentreplay arguments...>
@@ -44,6 +44,12 @@ for c in "0 reworded SAME" "1 wrong-user CHANGED" "1 skip-step CHANGED" "1 ignor
 	read -r want model verdict <<<"$c"
 	check "$want" "test $model: $verdict" "$model" test --baseline "$base" --out "$native/$model.jsonl" --policy examples/agentreplay.yaml "${up[@]}"
 done
+# Claude Code asks for the 2026-07-28 protocol first; most servers still make it fall back.
+echo "{\"mcpServers\":{\"files\":{\"command\":\"$native/fakemcp$exe\",\"args\":[\"-old\"]}}}" >"$dir/mcp.json"
+old="$native/old.jsonl"
+check 0 "older MCP server: record" baseline record --out "$old" "${up[@]}"
+check 0 "older MCP server: replay offline: SAME" baseline replay --cassette "$old"
+check 1 "older MCP server: test wrong-user: CHANGED" wrong-user test --baseline "$old" --out "$native/old-wrong-user.jsonl" --policy examples/agentreplay.yaml "${up[@]}"
 if grep -q device_id "$dir"/*.jsonl; then
 	echo "WRONG a cassette holds the device id"
 	failed=1

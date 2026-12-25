@@ -51,6 +51,7 @@ type Shim struct {
 	lastExchange string
 
 	baseEra    Era
+	probed     bool // the baseline is legacy although the client tried server/discover
 	pool       *cassette.Pool
 	notesAfter map[string][]*cassette.Event
 	checked    map[string]bool
@@ -148,10 +149,16 @@ func parse(line []byte) (map[string]any, bool) {
 func (s *Shim) noteEra(msg map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.eraSeen {
-		s.eraSeen = true
+	switch {
+	case msg["method"] == "initialize": // also when a server/discover probe came first and failed
+		s.era = Legacy
+	case !s.eraSeen:
 		s.era = DetectEra(msg)
+		if s.era == Modern && s.probed {
+			s.era = Legacy
+		}
 	}
+	s.eraSeen = true
 }
 
 func idKey(msg map[string]any) string { return string(cassette.Canonical(msg["id"])) }
@@ -301,6 +308,7 @@ func (s *Shim) loadBaseline() {
 			if era := e.MetaString("era"); era != "" {
 				s.baseEra = Era(era)
 			}
+			s.probed = s.probed || e.MetaString("method") == "server/discover"
 		case cassette.MCPNotification:
 			if e.MetaString("direction") == "s2c" {
 				k := e.MetaString("after_exchange")
@@ -308,6 +316,7 @@ func (s *Shim) loadBaseline() {
 			}
 		}
 	}
+	s.probed = s.probed && s.baseEra == Legacy
 	key := func(e *cassette.Event) string { return e.RequestHash }
 	if s.cfg.Mode == "test" {
 		key = func(e *cassette.Event) string {
@@ -401,6 +410,11 @@ func (s *Shim) serveRequest(msg map[string]any, method string) {
 		return
 	}
 	ev.Response = remapID(rec.Response, msg["id"])
+	if resp, _ := parse(rec.Response); method == "server/discover" && s.probed && resp["result"] != nil {
+		// The server knew the method but answered after the client had given up and fallen
+		// back. An answer in time would send the client down a path that was never recorded.
+		ev.Response = s.reply(msg["id"], -32601, "agentreplay: the recorded client did not wait for this answer")
+	}
 	ev.Meta["replayed_from"] = rec.ExchangeID
 	s.write(ev)
 	s.send(ev.Response)

@@ -54,7 +54,7 @@ func startWith(t *testing.T, mode string, era Era, base []*cassette.Event, up *U
 	if mode == "record" && up == nil {
 		sinR, sinW := io.Pipe()
 		soutR, soutW := io.Pipe()
-		go func() { mcpserver.Serve(sinR, soutW); soutW.Close() }()
+		go func() { mcpserver.Serve(sinR, soutW, era == probing); soutW.Close() }()
 		up = &Upstream{Stdin: sinW, Stdout: soutR}
 	}
 	var conn []*cassette.Event
@@ -363,5 +363,42 @@ func TestOverlappingIdenticalCalls(t *testing.T) {
 	}
 	if is := run("slow_ticket"); is["ambiguous_concurrent_identical"] != cassette.ClassInconclusive {
 		t.Fatalf("overlapping identical calls with different answers not flagged: %v", is)
+	}
+}
+
+// probing is a client that knows both eras talking to a server from before 2026-07-28.
+const probing Era = "probing"
+
+// Claude Code and the Python SDK send server/discover first and fall back to initialize.
+func TestProbeThenLegacyHandshake(t *testing.T) {
+	for name, server := range map[string]Era{"the server refuses the probe": probing, "the answer came too late": Legacy} {
+		t.Run(name, func(t *testing.T) { probeThenLegacy(t, server) })
+	}
+}
+
+func probeThenLegacy(t *testing.T, server Era) {
+	session := func(h *harness, refused bool) {
+		h.era = Modern
+		if r := h.call("probe", "server/discover", nil); (r["error"] != nil) != refused {
+			t.Fatalf("the probe got %v", r)
+		}
+		h.era = Legacy
+		h.open(intIDs)
+		if got := textOf(h.call(9, "tools/call", callTool("next_ticket", map[string]any{}))); got != "ticket-1" {
+			t.Fatalf("got %q", got)
+		}
+	}
+	rec := start(t, "record", server, nil)
+	session(rec, server == probing)
+	base := rec.finish()
+	if is := issues(base); len(is) != 0 {
+		t.Fatalf("record raised issues: %v", is)
+	}
+	for _, mode := range []string{"replay", "test"} {
+		h := start(t, mode, server, base)
+		session(h, true)
+		if is := issues(h.finish()); len(is) != 0 {
+			t.Errorf("%s raised issues: %v", mode, is)
+		}
 	}
 }

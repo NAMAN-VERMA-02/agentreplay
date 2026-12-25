@@ -22,7 +22,8 @@ const (
 	metaClient  = "io.modelcontextprotocol/clientInfo"
 )
 
-// DetectEra decides the era from the first client message on a connection.
+// DetectEra decides the era from the first client message on a connection. A client that
+// knows both eras opens with server/discover and may still fall back to initialize.
 func DetectEra(msg map[string]any) Era {
 	switch msg["method"] {
 	case "initialize":
@@ -40,7 +41,7 @@ func DetectEra(msg map[string]any) Era {
 // replayed: the client gets -32601 and the run is INCONCLUSIVE.
 var (
 	requests = map[Era]map[string]bool{
-		Legacy: {"initialize": true, "ping": true, "tools/list": true, "tools/call": true},
+		Legacy: {"initialize": true, "ping": true, "tools/list": true, "tools/call": true, "server/discover": true},
 		Modern: {"server/discover": true, "tools/list": true, "tools/call": true},
 	}
 	clientNotifications = map[Era]map[string]bool{
