@@ -8,6 +8,8 @@ agentreplay records what a tool-using agent sends to its LLM and its MCP servers
 replays the run offline, and tests a changed agent against the recording.
 It compares what the agent *did* (which tools, with which arguments, in which order,
 and what it answered) and gives a verdict with an exit code CI can use.
+Order is compared within each MCP server. A changed order between servers, or between a server
+and function tools, isn't detected ([#7](https://github.com/NAMAN-VERMA-02/agentreplay/issues/7)).
 
 It works from outside the agent, so there is no SDK to add. It has been run with the real
 Claude Code CLI:
