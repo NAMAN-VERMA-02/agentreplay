@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -105,14 +107,17 @@ func (s MCPServer) httpServer() (h mcpproxy.HTTPServer, err error) {
 
 // Run executes the agent once in the given mode and returns the verdict.
 func Run(o Options) diff.Report {
-	r, err := run(o)
+	// Without this, Ctrl-C would end the process before the HMAC key file is deleted.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	r, err := run(ctx, o)
 	if err != nil {
 		return diff.Fail(o.Mode, err.Error())
 	}
 	return r
 }
 
-func run(o Options) (diff.Report, error) {
+func run(ctx context.Context, o Options) (diff.Report, error) {
 	if len(o.Agent) == 0 {
 		return diff.Report{}, errors.New("no agent command given after --")
 	}
@@ -155,7 +160,13 @@ func run(o Options) (diff.Report, error) {
 		if h.KeyCheck != redact.KeyCheck(o.Key) {
 			return diff.Report{}, fmt.Errorf("%s does not match the key this cassette was recorded with; fingerprints would not match, so nothing was run", redact.KeyEnv)
 		}
-		rules = h.Rules
+		if rules, err = h.Rules.Unseal(o.Key, h.SealedPatterns); err != nil {
+			return diff.Report{}, fmt.Errorf("baseline: %w", err)
+		}
+	}
+	public, sealed, err := rules.Seal(o.Key)
+	if err != nil {
+		return diff.Report{}, err
 	}
 	pipe, err := cassette.NewPipeline(o.Key, rules)
 	if err != nil {
@@ -205,17 +216,26 @@ func run(o Options) (diff.Report, error) {
 		return diff.Report{}, fmt.Errorf("could not start the agent: %w", err)
 	}
 	var extra []*cassette.Event
-	exitCode := waitAgent(cmd, o.Timeout, func() {
+	exitCode := waitAgent(ctx, cmd, o.Timeout, func() {
 		extra = append(extra, cassette.NewIssue(runID, "agent", "agent_timeout", cassette.ClassInconclusive, "the agent was killed after "+o.Timeout.String()))
 	})
 	elapsed := time.Since(start)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	srv.Shutdown(ctx)
+	if ctx.Err() != nil {
+		srv.Close()
+		lw.Close()
+		return diff.Report{}, errors.New("interrupted; nothing was saved")
+	}
+	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	srv.Shutdown(shut)
 	cancel()
 	lw.Close()
 
-	events := []*cassette.Event{{SchemaVersion: cassette.SchemaVersion, RunID: runID, EventType: cassette.Header,
-		Meta: toMeta(cassette.HeaderMeta{Mode: o.Mode, KeyCheck: redact.KeyCheck(o.Key), Rules: rules})}}
+	header := &cassette.Event{SchemaVersion: cassette.SchemaVersion, RunID: runID, EventType: cassette.Header,
+		Meta: toMeta(cassette.HeaderMeta{Mode: o.Mode, KeyCheck: redact.KeyCheck(o.Key), Rules: public, SealedPatterns: sealed})}
+	if sealed != "" {
+		header.SchemaVersion = cassette.SealedVersion
+	}
+	events := []*cassette.Event{header}
 	llmEvents, err := cassette.ReadFile(llmPart)
 	if err != nil {
 		return diff.Report{}, err
@@ -366,7 +386,7 @@ func writeShimConfig(o Options, tmp, runID string, rules redact.Rules) (string, 
 	return path, parts, os.WriteFile(path, b, 0o600)
 }
 
-func waitAgent(cmd *exec.Cmd, timeout time.Duration, onTimeout func()) int {
+func waitAgent(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, onTimeout func()) int {
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
@@ -375,6 +395,9 @@ func waitAgent(cmd *exec.Cmd, timeout time.Duration, onTimeout func()) int {
 	var err error
 	select {
 	case err = <-done:
+	case <-ctx.Done():
+		cmd.Process.Kill()
+		err = <-done
 	case <-time.After(timeout):
 		cmd.Process.Kill()
 		err = <-done

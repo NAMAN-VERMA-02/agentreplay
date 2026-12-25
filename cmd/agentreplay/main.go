@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/NAMAN-VERMA-02/agentreplay/internal/cassette"
@@ -228,7 +227,8 @@ func runShim(args []string) int {
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
 	if err := cmd.Start(); err != nil {
-		w.Write(cassette.NewIssue(*runID, *conn, "server_start_failed", cassette.ClassInconclusive, "could not start "+strings.Join(server, " ")))
+		// The arguments often hold credentials, so only the program is named.
+		w.Write(cassette.NewIssue(*runID, *conn, "server_start_failed", cassette.ClassInconclusive, "could not start "+server[0]))
 		w.Write(&cassette.Event{RunID: *runID, ConnectionID: *conn, EventType: cassette.ShimSummary, Meta: map[string]any{"mode": *mode, "servers_spawned": 0}})
 		return fail(err) // exiting closes stdout, so the agent sees the server die instead of waiting forever
 	}

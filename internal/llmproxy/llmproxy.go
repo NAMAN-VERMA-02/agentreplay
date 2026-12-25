@@ -331,7 +331,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, rt route, body [
 	if v, err := cassette.Decode(rb); err == nil {
 		storedBody = v
 	}
-	ev.Response = cassette.Canonical(map[string]any{"status": resp.StatusCode, "body": p.Pipe.Red.Apply(storedBody)})
+	ev.Response = cassette.Canonical(map[string]any{"status": resp.StatusCode, "body": p.Pipe.Red.ApplyBody(storedBody)})
 	_ = p.Out.Write(ev)
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
@@ -369,7 +369,7 @@ func (p *Proxy) relayStream(w http.ResponseWriter, rt route, resp *http.Response
 		_ = p.Out.Write(ev) // no response: it can't be replayed, and the raw stream may hold secrets
 		return
 	}
-	ev.Response = cassette.Canonical(map[string]any{"status": resp.StatusCode, "body": p.Pipe.Red.Apply(msg)})
+	ev.Response = cassette.Canonical(map[string]any{"status": resp.StatusCode, "body": p.Pipe.Red.ApplyBody(msg)})
 	_ = p.Out.Write(ev)
 }
 
