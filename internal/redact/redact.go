@@ -24,8 +24,12 @@ import (
 const KeyEnv = "AGENTREPLAY_HMAC_KEY"
 
 // DefaultPatterns catch common credential formats in any string value.
+//
+// Only the short "sk-" also ends ordinary words ("risk-", "task-"), so it needs the start
+// of a word. A key can follow a letter that belongs to an escape: "\n", "%3D", a terminal
+// color. The other prefixes stay unanchored: a missed key is worse than a changed word.
 var DefaultPatterns = []string{
-	`sk-[A-Za-z0-9_\-]{16,}`,             // OpenAI and Anthropic style keys
+	`(?:\b|[0-9_]|\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}|\x1b\[[0-9;]*m)sk-[A-Za-z0-9_\-]{16,}`, // OpenAI and Anthropic style keys
 	`gh[pousr]_[A-Za-z0-9]{20,}`,         // GitHub tokens
 	`github_pat_[A-Za-z0-9_]{20,}`,       // GitHub fine-grained tokens
 	`xox[abprs]-[A-Za-z0-9\-]{10,}`,      // Slack tokens
