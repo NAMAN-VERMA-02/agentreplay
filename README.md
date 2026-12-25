@@ -184,7 +184,10 @@ output:                        # the agent's final answer
 Checks run at three levels: **structural** (tool sequence, arguments and order against
 the baseline), **contract** (required and forbidden tools) and **output**. The default
 output mode is `ignore`, because a reworded answer is usually not a regression; put
-the meaning you care about in `contains` or `regex`.
+the meaning you care about in `contains` or `regex`. In `exact` mode, surrounding
+whitespace is ignored on both sides. In `contains` mode, surrounding whitespace
+is removed from nonblank expectations, so YAML block scalars do not require a
+trailing newline in the answer. Whitespace-only expectations remain literal.
 
 ## What v1 supports
 
