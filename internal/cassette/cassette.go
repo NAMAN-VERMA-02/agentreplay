@@ -112,6 +112,9 @@ func (w *Writer) Write(e *Event) error {
 	return w.enc.Encode(e)
 }
 
+// Stat reports information about the open file.
+func (w *Writer) Stat() (os.FileInfo, error) { return w.f.Stat() }
+
 // Close flushes and closes the file.
 func (w *Writer) Close() error { return w.f.Close() }
 
