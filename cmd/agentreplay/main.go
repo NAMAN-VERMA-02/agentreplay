@@ -80,7 +80,7 @@ func runMode(mode string, args []string) int {
 		return 3
 	}
 	o := runner.Options{Mode: mode, Out: *out, RedactPath: *redactF, MCPConfig: *mcpConfig,
-		Upstream: map[string]string{llmproxy.Anthropic: *anthropic, llmproxy.OpenAI: *openai},
+		Upstream: map[string]string{llmproxy.Anthropic: *anthropic, llmproxy.OpenAI: *openai, llmproxy.Responses: *openai},
 		Agent:    fs.Args(), Key: []byte(os.Getenv(redact.KeyEnv)), Timeout: *timeout, AgentOut: os.Stderr}
 	switch mode {
 	case "replay":
@@ -149,6 +149,7 @@ func runShim(args []string) int {
 	rulesF := fs.String("rules", "", "redaction rules (JSON)")
 	keyFile := fs.String("key-file", "", "file holding the HMAC key")
 	baseline := fs.String("baseline", "", "baseline cassette (replay and test)")
+	httpF := fs.String("http", "", "file with the URL and headers of an HTTP server (record)")
 	if err := fs.Parse(args); err != nil {
 		return 3
 	}
@@ -197,6 +198,23 @@ func runShim(args []string) int {
 	}
 	if *mode != "record" {
 		if err := mcpproxy.Run(cfg, os.Stdin, os.Stdout, nil); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
+	if *httpF != "" {
+		b, err := os.ReadFile(*httpF)
+		if err != nil {
+			return fail(err)
+		}
+		var h mcpproxy.HTTPServer
+		if err := json.Unmarshal(b, &h); err != nil {
+			return fail(err)
+		}
+		up := h.Dial(func(kind, detail string) {
+			w.Write(cassette.NewIssue(*runID, *conn, kind, cassette.ClassInconclusive, detail))
+		})
+		if err := mcpproxy.Run(cfg, os.Stdin, os.Stdout, up); err != nil {
 			return fail(err)
 		}
 		return 0

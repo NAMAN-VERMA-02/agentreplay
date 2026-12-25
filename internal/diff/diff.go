@@ -121,7 +121,7 @@ func (p *Policy) asserts() bool {
 	return p != nil && (len(p.Required) > 0 || (p.Output.Mode != "" && p.Output.Mode != "ignore"))
 }
 
-// ToolCall is one tools/call seen on an MCP connection.
+// ToolCall is one tool call, seen on an MCP connection or requested by the model.
 type ToolCall struct {
 	Conn string
 	Seq  int
@@ -130,7 +130,7 @@ type ToolCall struct {
 	Key  string // name + canonical arguments
 }
 
-// ToolCalls extracts tools/call requests in order (per connection, by seq).
+// ToolCalls extracts MCP tools/call requests in order (per connection, by seq).
 func ToolCalls(evs []*cassette.Event) []ToolCall {
 	var out []ToolCall
 	for _, e := range evs {
@@ -154,6 +154,78 @@ func ToolCalls(evs []*cassette.Event) []ToolCall {
 		}
 		return out[i].Seq < out[j].Seq
 	})
+	return out
+}
+
+// mcpTools maps each MCP connection to the names of the tools it listed or served.
+func mcpTools(runs ...[]*cassette.Event) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	add := func(conn, name string) {
+		if out[conn] == nil {
+			out[conn] = map[string]bool{}
+		}
+		out[conn][name] = true
+	}
+	for _, evs := range runs {
+		for _, c := range ToolCalls(evs) {
+			add(c.Conn, c.Name)
+		}
+		for _, e := range evs {
+			if e.EventType != cassette.MCPExchange {
+				continue
+			}
+			var resp struct {
+				Result struct {
+					Tools []struct {
+						Name string `json:"name"`
+					} `json:"tools"`
+				} `json:"result"`
+			}
+			_ = json.Unmarshal(e.Response, &resp) // other results have no tools
+			for _, t := range resp.Result.Tools {
+				add(e.ConnectionID, t.Name)
+			}
+		}
+	}
+	return out
+}
+
+var nameSep = regexp.MustCompile(`[^a-z0-9]+`)
+
+// servedByMCP reports whether a tool the model named runs on an MCP server. Agents pass
+// the name on as it is or with the server's name in front (mcp__files__read_file). A
+// prefix without the server's name does not count: hiding a call is worse than checking it twice.
+func servedByMCP(name string, tools map[string]map[string]bool) bool {
+	norm := func(s string) string { return nameSep.ReplaceAllString(strings.ToLower(s), "_") }
+	for conn, names := range tools {
+		server := strings.Trim(norm(strings.TrimPrefix(conn, "mcp-")), "_") // empty for a name like "फाइल"
+		for t := range names {
+			if prefix, ok := strings.CutSuffix(name, t); ok && t != "" && (prefix == "" || server != "" && strings.Contains(norm(prefix), server)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// functionCalls lists the calls the model asked for that no MCP server handles: the
+// agent's own functions, its built-in tools and tools the provider runs.
+func functionCalls(evs []*cassette.Event, mcp map[string]map[string]bool) []ToolCall {
+	var out []ToolCall
+	for _, e := range evs {
+		if e.EventType != cassette.LLMExchange {
+			continue
+		}
+		for _, c := range llmproxy.Calls(e) {
+			if servedByMCP(c.Name, mcp) {
+				continue
+			}
+			args, _ := c.Args.(map[string]any)
+			out = append(out, ToolCall{Conn: e.ConnectionID, Seq: e.Seq, Name: c.Name, Args: args,
+				Key: c.Name + string(cassette.Canonical(c.Args))})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	return out
 }
 
@@ -205,10 +277,13 @@ func Fail(mode, reason string) Report {
 	return Report{Verdict: CouldNotRun, ExitCode: 3, Mode: mode, Reason: reason}
 }
 
-// CollectIssues turns issue and agent_exit events into report issues.
+// CollectIssues turns issue and agent_exit events into report issues. A run in which
+// nothing was seen is an issue too: two empty runs must not compare as SAME.
 func CollectIssues(evs []*cassette.Event, source string) []Issue {
 	var out []Issue
+	seen := len(ToolCalls(evs)) > 0
 	for _, e := range evs {
+		seen = seen || llmproxy.Answered(e)
 		switch e.EventType {
 		case cassette.Issue:
 			out = append(out, Issue{Source: source, Conn: e.ConnectionID, Kind: e.MetaString("kind"),
@@ -216,9 +291,13 @@ func CollectIssues(evs []*cassette.Event, source string) []Issue {
 		case cassette.AgentExit:
 			if code, _ := e.Meta["code"].(float64); code != 0 {
 				out = append(out, Issue{Source: source, Kind: "agent_exit_nonzero", Class: cassette.ClassInconclusive,
-					Detail: fmt.Sprintf("the agent exited with code %v", code)})
+					Detail: fmt.Sprintf("the agent exited with code %.0f", code)})
 			}
 		}
+	}
+	if !seen {
+		out = append(out, Issue{Source: source, Kind: "nothing_observed", Class: cassette.ClassInconclusive,
+			Detail: "no successful model call and no tool call went through agentreplay; does the agent use ANTHROPIC_BASE_URL, OPENAI_BASE_URL and AGENTREPLAY_MCP_CONFIG?"})
 	}
 	return out
 }
@@ -232,7 +311,9 @@ func Compare(mode string, base, cand []*cassette.Event, pol *Policy) Report {
 	}
 	r.Issues = append(r.Issues, CollectIssues(cand, "candidate")...)
 
-	bc, cc := ToolCalls(base), ToolCalls(cand)
+	mcp := mcpTools(base, cand)
+	bc := append(ToolCalls(base), functionCalls(base, mcp)...)
+	cc := append(ToolCalls(cand), functionCalls(cand, mcp)...)
 	r.Metrics["baseline_tool_calls"] = len(bc)
 	r.Metrics["candidate_tool_calls"] = len(cc)
 	r.Checks = append(r.Checks, structural(bc, cc)...)

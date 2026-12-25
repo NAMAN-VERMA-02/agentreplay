@@ -95,6 +95,22 @@ data: [DONE]
 
 `
 
+// Text, a refusal, a function call, a custom tool call and an item that arrives whole.
+const responsesBody = `{"id":"resp_1","object":"response","model":"m","status":"completed","usage":{"input_tokens":3,"output_tokens":4},"output":[
+	{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"abc"},
+	{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[
+		{"type":"output_text","text":"hi there","annotations":[]},{"type":"refusal","refusal":"no"}]},
+	{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"{\"a\":1}","status":"completed"},
+	{"type":"custom_tool_call","id":"ct_1","call_id":"call_2","name":"g","input":"free text","status":"completed"}]}`
+
+func responsesStream(final string, items ...string) string {
+	s := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"output\":[]}}\n\n"
+	for _, it := range items {
+		s += "data: {\"type\":\"response.output_item.done\",\"item\":" + it + "}\n\n"
+	}
+	return s + "data: {\"type\":\"" + final + "\",\"response\":" + strings.ReplaceAll(responsesBody, "\n", "") + "}\n\n"
+}
+
 func TestAssembleMatchesTheNonStreamingBody(t *testing.T) {
 	for protocol, c := range map[string]struct{ stream, want string }{
 		Anthropic: {anthropicStream, `{"id":"msg_1","type":"message","role":"assistant","model":"m","stop_reason":"tool_use","stop_sequence":null,
@@ -107,6 +123,7 @@ func TestAssembleMatchesTheNonStreamingBody(t *testing.T) {
 			"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"hi there","tool_calls":[
 			{"id":"call_a","type":"function","function":{"name":"f","arguments":"{\"a\":1}"}},
 			{"id":"call_b","type":"function","function":{"name":"g","arguments":"{}"}}]}}]}`},
+		Responses: {responsesStream("response.completed", "{}", "{}", "{}", "{}"), responsesBody},
 	} {
 		got, err := assemble(protocol, []byte(c.stream))
 		if err != nil {
@@ -141,6 +158,9 @@ func TestAssembleRefusesWhatItCannotStore(t *testing.T) {
 		"unknown event":        {Anthropic, strings.Replace(anthropicStream, `{"type": "ping"}`, `{"type":"new_event"}`, 1)},
 		"error event":          {Anthropic, strings.Replace(anthropicStream, `{"type": "ping"}`, `{"type":"error","error":{"type":"overloaded_error"}}`, 1)},
 		"broken tool input":    {Anthropic, strings.Replace(anthropicStream, `ty\": \"SF\"}`, `ty\": `, 1)},
+		"cut responses stream": {Responses, cut(responsesStream("response.completed"), "data: {\"type\":\"response.completed")},
+		"responses failed":     {Responses, responsesStream("response.failed", "{}", "{}", "{}", "{}")},
+		"responses lost items": {Responses, responsesStream("response.completed", "{}")},
 		"openai error":         {OpenAI, "data: {\"error\":{\"message\":\"x\"}}\n\ndata: [DONE]\n\n"},
 	} {
 		if v, err := assemble(c.protocol, []byte(c.stream)); err == nil {
@@ -210,5 +230,22 @@ func TestCutStreamMakesTheRunInconclusive(t *testing.T) {
 	evs, _ := cassette.ReadFile(path)
 	if !hasIssue(evs, "bad_stream") {
 		t.Fatal("a cut stream was recorded without an issue")
+	}
+}
+
+func TestStreamedToolCallsKeepCustomToolsAndExtras(t *testing.T) {
+	got, err := assemble(OpenAI, []byte(`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","type":"custom","custom":{"name":"sql","input":"SEL"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"custom":{"input":"ECT 1"}},{"index":1,"id":"b","type":"function","function":{"name":"f","arguments":"{}"},"extra_content":{"google":{"thought_signature":"s"}}}]}}]}
+
+data: [DONE]
+
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `"tool_calls":[{"custom":{"input":"SELECT 1","name":"sql"},"id":"a","type":"custom"},{"extra_content":{"google":{"thought_signature":"s"}},"function":{"arguments":"{}","name":"f"},"id":"b","type":"function"}]`
+	if s := string(cassette.Canonical(got)); !strings.Contains(s, want) {
+		t.Fatalf("got %s\nwant %s", s, want)
 	}
 }

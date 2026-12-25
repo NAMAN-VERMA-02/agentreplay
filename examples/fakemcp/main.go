@@ -2,6 +2,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 
@@ -9,7 +10,9 @@ import (
 )
 
 func main() {
-	if err := mcpserver.Serve(os.Stdin, os.Stdout); err != nil {
+	old := flag.Bool("old", false, "speak only the MCP versions before 2026-07-28")
+	flag.Parse()
+	if err := mcpserver.Serve(os.Stdin, os.Stdout, *old); err != nil {
 		fmt.Fprintln(os.Stderr, "fakemcp:", err)
 		os.Exit(1)
 	}

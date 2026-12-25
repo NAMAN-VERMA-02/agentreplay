@@ -36,6 +36,13 @@ jobs:
       # wrong verdict, network call during replay or leaked secret exits 1.
       - name: Mutation benchmark
         run: go run ./bench -replays 10
+      - name: Agents on the real OpenAI and MCP Python packages
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q openai==2.20.0 mcp==2.3.0 uvicorn
+          go build -o bin/ ./cmd/agentreplay ./examples/fakemodel
+          "$RUNNER_TEMP/venv/bin/python" scripts/sdk_check.py
       - name: Check for known vulnerabilities
         if: runner.os == 'Linux'
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...

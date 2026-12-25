@@ -9,7 +9,7 @@ cassettes like logs from production.
 What agentreplay does about it:
 
 - HTTP headers are never written, so `Authorization`, `x-api-key` and similar never
-  reach a cassette.
+  reach a cassette. The same goes for the headers of an MCP server over HTTP.
 - Before anything is written, every string is scanned for common credential formats
   (`sk-…`, GitHub and Slack tokens, AWS key ids, bearer tokens, PEM private key headers),
   and each match is replaced with `hmac:<fingerprint>`.
@@ -36,7 +36,8 @@ What it does **not** do:
 - An agent replaying a cassette receives fingerprints where secrets were. That is
   intended; replay is not meant to hand secrets back.
 - During a run the HMAC key is written to a temporary file (mode 0600) so MCP server
-  processes started by the agent can read it. The file is deleted when the run ends.
+  processes started by the agent can read it. While recording, so are the URL and headers
+  of MCP servers over HTTP. The files are deleted when the run ends.
 
 ## Reporting a problem
 

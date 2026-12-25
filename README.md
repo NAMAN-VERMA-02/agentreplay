@@ -5,7 +5,7 @@
 Did your agent change behaviour when you changed its prompt, its model or its code?
 
 agentreplay records what a tool-using agent sends to its LLM and its MCP servers,
-replays the run offline, and tests a changed agent against the recorded tool results.
+replays the run offline, and tests a changed agent against the recording.
 It compares what the agent *did* (which tools, with which arguments, in which order,
 and what it answered) and gives a verdict with an exit code CI can use.
 
@@ -14,7 +14,7 @@ Claude Code CLI:
 
 ```console
 $ scripts/claude-code.sh        # needs `claude`; fake model, fake key, no cost
-2.1.310 (Claude Code)
+2.1.358 (Claude Code)
 ok    record
 ok    replay offline: SAME
 ok    replay with another model: INCONCLUSIVE
@@ -22,6 +22,9 @@ ok    test reworded: SAME
 ok    test wrong-user: CHANGED
 ok    test skip-step: CHANGED
 ok    test ignore-result: CHANGED
+ok    older MCP server: record
+ok    older MCP server: replay offline: SAME
+ok    older MCP server: test wrong-user: CHANGED
 ```
 
 ## Install
@@ -81,10 +84,49 @@ agentreplay record --out baseline.jsonl --mcp-config mcp.json -- \
 Then change your prompt or `--model` and run `agentreplay test --baseline baseline.jsonl ...`
 with the same command.
 
-**Keep `--tools ""`.** agentreplay sees MCP tools only. Built-in tools such as `Bash` and
-`Edit` would run for real, even in `replay` and `test`, and would not show up in the verdict.
+**Keep `--tools ""`** unless you want built-in tools to run. The verdict compares calls to
+`Bash` and `Edit`, but agentreplay can't stand in for them: they run for real, even in
+`replay` and `test`.
 Without `--bare`, the system prompt can include things that change between runs or machines,
 such as the date and the git status. A mismatch names the field, and you can list it under `ignore`.
+
+## Use it with your own agent
+
+Any agent that reads `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` works, and the official SDKs do.
+Its tools can be plain functions, with no MCP at all:
+
+```bash
+agentreplay record --out baseline.jsonl -- python my_agent.py "refund order 7"
+# change the prompt or the model, then
+agentreplay test --baseline baseline.jsonl --out candidate.jsonl -- python my_agent.py "refund order 7"
+```
+
+```
+CHANGED (exit 1) — test
+  [FAIL] structural tool sequence on llm-openai: + refund{"amount":5000,"user":"u-2"}; - refund{"amount":5,"user":"u-1"}
+```
+
+| Your tools | Compared with the baseline | During `test` |
+|---|---|---|
+| MCP server, started by command or reached over HTTP | yes | answered from the recording, the server is not touched |
+| Your own functions, or built into the agent | yes, from what the model asked for | **run for real**: use a test account or a stub |
+| Run by the provider, such as web search | yes | run by the provider |
+
+`scripts/sdk_check.py` runs agents built on the real `openai` and `mcp` Python packages
+this way, with the scripted model and no key.
+
+### MCP servers over HTTP
+
+An entry with a `url` in the MCP config is recorded too. `${VAR}` and `${VAR:-default}` are
+read from the environment, and the headers are never written to the cassette:
+
+```json
+{"mcpServers": {"files": {"type": "http", "url": "https://example.com/mcp",
+                          "headers": {"Authorization": "Bearer ${FILES_TOKEN}"}}}}
+```
+
+The agent gets a config in which the server is a local command, so it has to read
+`{mcp_config}` or `AGENTREPLAY_MCP_CONFIG`. A URL written in the agent's code is not redirected.
 
 ## Three modes
 
@@ -96,7 +138,7 @@ such as the date and the git status. A mismatch names the field, and you can lis
 
 `test` is the one that finds regressions. The model really runs, so a changed prompt
 can change what it does, while the MCP tools answer from the baseline, so nothing behind
-them is touched. A tool call the baseline never made gets an error back and counts as CHANGED.
+them is touched. An MCP call the baseline never made gets an error back and counts as CHANGED.
 
 `record` and `test` refuse to overwrite an existing `--out`, so a baseline cannot be
 replaced by accident.
@@ -111,7 +153,7 @@ path of a generated MCP config that starts each server through agentreplay.
 |---|---|---|
 | `SAME` | No regression detected **by the configured assertions** | 0 |
 | `CHANGED` | A demonstrated difference: different tool calls, a broken contract or a wrong answer | 1 |
-| `INCONCLUSIVE` | The run can't show either: a missing or unused cassette event, an unsupported feature, the wrong MCP era, a flawed baseline | 2 |
+| `INCONCLUSIVE` | The run can't show either: an agent that never reached agentreplay, a missing or unused cassette event, an unsupported feature, the wrong MCP era, a flawed baseline | 2 |
 | `COULD_NOT_RUN` | Setup failed before a valid test started, for example a wrong HMAC key | 3 |
 
 `SAME` does not mean two runs are equivalent. With no `required` rule and no output
@@ -150,19 +192,21 @@ the meaning you care about in `contains` or `regex`.
 |---|---|
 | Anthropic Messages, streaming and non-streaming | yes |
 | OpenAI Chat Completions, streaming and non-streaming | yes |
+| OpenAI Responses, streaming and non-streaming | yes; fetching a stored or background response is not |
+| MCP over Streamable HTTP, both eras | yes, except messages a server sends outside a request, `Mcp-Param` headers and OAuth sign-in |
 | MCP over stdio, legacy era (≤ 2025-11-25): `initialize`, `notifications/initialized`, `ping`, paginated `tools/list`, `tools/call`, `notifications/tools/list_changed` | yes |
 | MCP over stdio, modern era (2026-07-28): `server/discover`, per-request `_meta` protocol version and client capabilities, paginated `tools/list`, `tools/call` | yes |
 | Tool results with images, audio or embedded resources | stored and replayed as raw JSON-RPC, never flattened to text |
 | A stream that is cut off, reports an error or has an unknown event | INCONCLUSIVE, never stored as complete |
-| Tools built into the agent, such as Claude Code's `Bash` | not seen: they run for real |
+| Function tools and tools built into the agent, such as Claude Code's `Bash` | compared, but they run for real |
 | `notifications/cancelled`, progress, `subscriptions/listen` | recorded; INCONCLUSIVE on replay |
 | Resources, prompts, sampling, server-to-client requests | the client gets -32601 → INCONCLUSIVE, never dropped silently |
-| OpenAI Responses API, other providers, MCP over HTTP | not yet |
+| Other providers, MCP over the old HTTP+SSE transport | not yet |
 | Testing a changed MCP server (`test --mcp-live`) | not yet |
 | Any agent framework | only through the integrations above |
 
-**Not tested yet:** real providers. The Claude Code runs above and the benchmark use a
-scripted model and a fake MCP server. The stream format follows the
+**Not tested yet:** real providers. The Claude Code runs, the SDK check and the benchmark use a
+scripted model. The stream format follows the
 [Anthropic streaming docs](https://platform.claude.com/docs/en/build-with-claude/streaming).
 
 ## How matching works
@@ -170,6 +214,8 @@ scripted model and a fake MCP server. The stream format follows the
 Each request goes through one pipeline, the same when recording and when matching:
 parse, drop volatile fields, redact, canonical JSON (sorted keys), SHA-256.
 
+- **Function calls** are read from the model's answers. A call to a tool that an MCP server
+  listed is left to the MCP comparison, so it isn't counted twice.
 - **Volatile fields** are the JSON-RPC id, the client identity (`clientInfo`, and the device,
   account and session ids Claude Code puts in `metadata.user_id`) and progress tokens. Everything else stays in the hash: model, messages, tools,
   generation parameters, user ids, metadata, and in the modern era the per-request
@@ -190,7 +236,8 @@ parse, drop volatile fields, redact, canonical JSON (sorted keys), SHA-256.
   claimed deterministic.
 - In `test` mode tools match on tool name and canonical arguments. Per-request
   `_meta` and ids don't count.
-- The MCP era is detected from each connection's first message. Replaying a cassette
+- The MCP era is detected from each connection's first message. A client that knows both
+  eras asks `server/discover` first; if it then falls back to `initialize`, the connection is legacy. Replaying a cassette
   in the other era is INCONCLUSIVE.
 
 ## Secrets
@@ -211,8 +258,10 @@ replay, or any planted secret found in a cassette.
   as success, tool result ignored, broken output format.
 - 6 harmless changes, expected SAME: JSON key order, request ids, timestamps,
   client metadata, reworded answer, streamed responses.
-- Streaming agents on both providers: replay, two regressions and a reworded answer each.
-- Guards: replaying a changed agent, wrong era, overwriting a baseline, wrong key.
+- Streaming agents on all three APIs: replay, two regressions and a reworded answer each.
+- Function tools on all three APIs, with no policy: replay, two regressions and a reworded answer each.
+- An MCP server over HTTP behind a token, in both eras.
+- Guards: replaying a changed agent, wrong era, overwriting a baseline, wrong key, an agent that never reaches the proxy.
 
 Latest run: [bench/RESULTS.md](bench/RESULTS.md).
 
@@ -227,13 +276,13 @@ cmd/agentreplay      CLI: record, replay, test, diff, and the mcp-shim the agent
 internal/cassette    event format, the hashing pipeline, ordered matching
 internal/redact      HMAC redaction
 internal/llmproxy    Anthropic and OpenAI adapters
-internal/mcpproxy    one MCP stdio connection: era detection, id remapping
+internal/mcpproxy    one MCP connection: era detection, id remapping, the HTTP bridge
 internal/diff        structural, contract and output checks; verdicts
 internal/runner      starts the proxies and the agent for one run
 internal/fake        the scripted model and the fake MCP server
 examples/            demo agent, fake model and fake MCP binaries, example policy
 bench/               the mutation benchmark
-scripts/             the Claude Code check
+scripts/             checks with the real Claude Code CLI and the real Python SDKs
 ```
 
 ## Contributing
