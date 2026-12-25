@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,15 @@ func TestMain(m *testing.M) {
 		resp, err := http.Post(os.Getenv("ANTHROPIC_BASE_URL")+"/v1/messages", "application/json",
 			strings.NewReader(`{"model":"m","messages":[{"role":"user","content":"the password is hunter2"}]}`))
 		if err != nil || resp.StatusCode != http.StatusOK {
+			os.Exit(1)
+		}
+	case "replace":
+		path := os.Getenv("AGENTREPLAY_TEST_OUTPUT")
+		if os.Rename(path, path+".moved") != nil || os.WriteFile(path, []byte("replacement"), 0o600) != nil {
+			os.Exit(1)
+		}
+	case "mark":
+		if err := os.WriteFile(os.Getenv("AGENTREPLAY_TEST_STARTED"), nil, 0o600); err != nil {
 			os.Exit(1)
 		}
 	case "sleep":
@@ -139,5 +149,55 @@ func TestInterruptDeletesTheKeyFile(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(tmp, "agentreplay-*")); len(left) != 0 {
 		t.Errorf("left behind: %v", left)
+	}
+	if _, err := os.Stat(o.Out); !os.IsNotExist(err) {
+		t.Errorf("interrupted run left an output file: %v", err)
+	}
+}
+
+func TestOutputMustBeCreatableBeforeStartingAgent(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	t.Setenv("AGENTREPLAY_TEST_STARTED", started)
+	o := options(t, "record", "mark")
+	o.Out = filepath.Join(dir, "missing", "record.jsonl")
+
+	if _, err := run(context.Background(), o); err == nil {
+		t.Fatal("expected an output creation error")
+	}
+	if _, err := os.Stat(started); !os.IsNotExist(err) {
+		t.Errorf("agent started before output was checked: %v", err)
+	}
+}
+
+func TestFailedStartRemovesReservedOutput(t *testing.T) {
+	dir := t.TempDir()
+	o := options(t, "record", "mark")
+	o.Out = filepath.Join(dir, "record.jsonl")
+	o.Agent = []string{filepath.Join(dir, "no-such-agent")}
+
+	if _, err := run(context.Background(), o); err == nil {
+		t.Fatal("expected agent start to fail")
+	}
+	if _, err := os.Stat(o.Out); !os.IsNotExist(err) {
+		t.Errorf("failed run left an output file: %v", err)
+	}
+}
+
+func TestReplacedOutputIsNotRemoved(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows may prevent renaming an open file")
+	}
+	dir := t.TempDir()
+	o := options(t, "record", "replace")
+	o.Out = filepath.Join(dir, "record.jsonl")
+	t.Setenv("AGENTREPLAY_TEST_OUTPUT", o.Out)
+
+	if _, err := run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "removed or replaced") {
+		t.Fatalf("expected a replaced output error, got %v", err)
+	}
+	content, err := os.ReadFile(o.Out)
+	if err != nil || string(content) != "replacement" {
+		t.Fatalf("replacement was changed or removed: %q, %v", content, err)
 	}
 }
