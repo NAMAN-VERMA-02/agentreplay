@@ -505,13 +505,18 @@ func output(o Output, base, cand string) (Check, bool) {
 	case "exact":
 		want := strings.TrimSpace(base)
 		if len(o.Expected) > 0 {
-			want = o.Expected[0]
+			want = strings.TrimSpace(o.Expected[0])
 		}
 		if strings.TrimSpace(cand) != want {
 			c.Pass, c.Detail = false, fmt.Sprintf("got %q, want %q", cand, want)
 		}
 	case "contains":
 		for _, e := range o.Expected {
+			// YAML block scalars commonly end in a newline. Ignore surrounding
+			// whitespace for text, but keep whitespace-only assertions literal.
+			if trimmed := strings.TrimSpace(e); trimmed != "" {
+				e = trimmed
+			}
 			if !strings.Contains(cand, e) {
 				c.Pass, c.Detail = false, fmt.Sprintf("missing %q in %q", e, cand)
 				break
