@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -273,6 +274,7 @@ type Report struct {
 	Scope    string         `json:"scope,omitempty"`
 	Reason   string         `json:"reason,omitempty"`
 	Checks   []Check        `json:"checks,omitempty"`
+	Notes    []string       `json:"notes,omitempty"` // worth knowing, without effect on the verdict
 	Issues   []Issue        `json:"issues,omitempty"`
 	Metrics  map[string]any `json:"metrics,omitempty"`
 }
@@ -321,7 +323,15 @@ func Compare(mode string, base, cand []*cassette.Event, pol *Policy) Report {
 	cc := append(ToolCalls(cand), functionCalls(cand, mcp)...)
 	r.Metrics["baseline_tool_calls"] = len(bc)
 	r.Metrics["candidate_tool_calls"] = len(cc)
-	r.Checks = append(r.Checks, structural(bc, cc)...)
+	seqs := structural(bc, cc)
+	r.Checks = append(r.Checks, seqs...)
+	if !slices.ContainsFunc(seqs, func(c Check) bool { return !c.Pass }) { // else the calls can't be paired up
+		c, notes := orderBetween(base, cand, bc, mcp)
+		if c != nil {
+			r.Checks = append(r.Checks, *c)
+		}
+		r.Notes = notes
+	}
 
 	hard := false // facts about what the candidate did, valid even if the run was otherwise compromised
 	if pol != nil {
@@ -554,6 +564,9 @@ func Render(r Report) string {
 			mark = "FAIL"
 		}
 		fmt.Fprintf(&b, "  [%s] %-10s %s: %s\n", mark, c.Level, c.Name, c.Detail)
+	}
+	for _, n := range r.Notes {
+		fmt.Fprintf(&b, "  note: %s\n", n)
 	}
 	for _, is := range r.Issues {
 		fmt.Fprintf(&b, "  issue (%s, %s) %s %s: %s\n", is.Source, is.Class, is.Conn, is.Kind, is.Detail)

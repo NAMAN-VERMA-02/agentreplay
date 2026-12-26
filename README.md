@@ -8,8 +8,8 @@ agentreplay records what a tool-using agent sends to its LLM and its MCP servers
 replays the run offline, and tests a changed agent against the recording.
 It compares what the agent *did* (which tools, with which arguments, in which order,
 and what it answered) and gives a verdict with an exit code CI can use.
-Order is compared within each MCP server. A changed order between servers, or between a server
-and function tools, isn't detected ([#7](https://github.com/NAMAN-VERMA-02/agentreplay/issues/7)).
+Order is compared within each MCP server. Between servers, and between a server and function
+tools, it is compared where the recording [proves it](#how-matching-works).
 
 It works from outside the agent, so there is no SDK to add. It has been run with the real
 Claude Code CLI:
@@ -221,6 +221,12 @@ parse, drop volatile fields, redact, canonical JSON (sorted keys), SHA-256.
 
 - **Function calls** are read from the model's answers. A call to a tool that an MCP server
   listed is left to the MCP comparison, so it isn't counted twice.
+- **Order between connections** (two MCP servers, or a server and function tools) comes from the
+  model requests. If a request carries the result of A and the response to it asks for B, then B
+  came after A. The verdict is CHANGED only if both runs prove an order and the two are opposite.
+  For any other two calls the order is unknown, for example when the model asks for both in one
+  response, when they are in different conversations, or when the ids of the calls repeat. The
+  report counts these in a note, which does not affect the verdict.
 - **Volatile fields** are the JSON-RPC id, the client identity (`clientInfo`, and the device,
   account and session ids Claude Code puts in `metadata.user_id`) and progress tokens. Everything else stays in the hash: model, messages, tools,
   generation parameters, user ids, metadata, and in the modern era the per-request
