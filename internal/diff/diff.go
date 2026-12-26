@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -192,20 +193,25 @@ func mcpTools(runs ...[]*cassette.Event) map[string]map[string]bool {
 
 var nameSep = regexp.MustCompile(`[^a-z0-9]+`)
 
-// servedByMCP reports whether a tool the model named runs on an MCP server. Agents pass
-// the name on as it is or with the server's name in front (mcp__files__read_file). A
-// prefix without the server's name does not count: hiding a call is worse than checking it twice.
-func servedByMCP(name string, tools map[string]map[string]bool) bool {
+// serverTool is a tool on one MCP connection.
+type serverTool struct{ conn, name string }
+
+// servedByMCP lists the MCP tools that a name used by the model can stand for; none means
+// that no MCP server runs it. Agents pass the name on as it is or with the server's name in
+// front (mcp__files__read_file). A prefix without the server's name does not count: hiding a
+// call is worse than checking it twice.
+func servedByMCP(name string, tools map[string]map[string]bool) []serverTool {
+	var out []serverTool
 	norm := func(s string) string { return nameSep.ReplaceAllString(strings.ToLower(s), "_") }
 	for conn, names := range tools {
 		server := strings.Trim(norm(strings.TrimPrefix(conn, "mcp-")), "_") // empty for a name like "फाइल"
 		for t := range names {
 			if prefix, ok := strings.CutSuffix(name, t); ok && t != "" && (prefix == "" || server != "" && strings.Contains(norm(prefix), server)) {
-				return true
+				out = append(out, serverTool{conn, t})
 			}
 		}
 	}
-	return false
+	return out
 }
 
 // functionCalls lists the calls the model asked for that no MCP server handles: the
@@ -217,7 +223,7 @@ func functionCalls(evs []*cassette.Event, mcp map[string]map[string]bool) []Tool
 			continue
 		}
 		for _, c := range llmproxy.Calls(e) {
-			if servedByMCP(c.Name, mcp) {
+			if len(servedByMCP(c.Name, mcp)) > 0 {
 				continue
 			}
 			args, _ := c.Args.(map[string]any)
@@ -268,6 +274,7 @@ type Report struct {
 	Scope    string         `json:"scope,omitempty"`
 	Reason   string         `json:"reason,omitempty"`
 	Checks   []Check        `json:"checks,omitempty"`
+	Notes    []string       `json:"notes,omitempty"` // worth knowing, without effect on the verdict
 	Issues   []Issue        `json:"issues,omitempty"`
 	Metrics  map[string]any `json:"metrics,omitempty"`
 }
@@ -316,7 +323,15 @@ func Compare(mode string, base, cand []*cassette.Event, pol *Policy) Report {
 	cc := append(ToolCalls(cand), functionCalls(cand, mcp)...)
 	r.Metrics["baseline_tool_calls"] = len(bc)
 	r.Metrics["candidate_tool_calls"] = len(cc)
-	r.Checks = append(r.Checks, structural(bc, cc)...)
+	seqs := structural(bc, cc)
+	r.Checks = append(r.Checks, seqs...)
+	if !slices.ContainsFunc(seqs, func(c Check) bool { return !c.Pass }) { // else the calls can't be paired up
+		c, notes := orderBetween(base, cand, bc, mcp)
+		if c != nil {
+			r.Checks = append(r.Checks, *c)
+		}
+		r.Notes = notes
+	}
 
 	hard := false // facts about what the candidate did, valid even if the run was otherwise compromised
 	if pol != nil {
@@ -549,6 +564,9 @@ func Render(r Report) string {
 			mark = "FAIL"
 		}
 		fmt.Fprintf(&b, "  [%s] %-10s %s: %s\n", mark, c.Level, c.Name, c.Detail)
+	}
+	for _, n := range r.Notes {
+		fmt.Fprintf(&b, "  note: %s\n", n)
 	}
 	for _, is := range r.Issues {
 		fmt.Fprintf(&b, "  issue (%s, %s) %s %s: %s\n", is.Source, is.Class, is.Conn, is.Kind, is.Detail)
