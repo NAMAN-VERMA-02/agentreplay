@@ -132,6 +132,10 @@ type ToolCall struct {
 
 // ToolCalls extracts MCP tools/call requests in order (per connection, by seq).
 func ToolCalls(evs []*cassette.Event) []ToolCall {
+	return toolCalls(evs, nil)
+}
+
+func toolCalls(evs []*cassette.Event, ignore cassette.IgnorePaths) []ToolCall {
 	var out []ToolCall
 	for _, e := range evs {
 		if e.EventType != cassette.MCPExchange {
@@ -146,7 +150,7 @@ func ToolCalls(evs []*cassette.Event) []ToolCall {
 		name, _ := params["name"].(string)
 		args, _ := params["arguments"].(map[string]any)
 		out = append(out, ToolCall{Conn: e.ConnectionID, Seq: e.Seq, Name: name, Args: args,
-			Key: name + string(cassette.Canonical(params["arguments"]))})
+			Key: name + ignore.ToolArgsKey(msg)})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Conn != out[j].Conn {
@@ -312,8 +316,12 @@ func Compare(mode string, base, cand []*cassette.Event, pol *Policy) Report {
 	r.Issues = append(r.Issues, CollectIssues(cand, "candidate")...)
 
 	mcp := mcpTools(base, cand)
-	bc := append(ToolCalls(base), functionCalls(base, mcp)...)
-	cc := append(ToolCalls(cand), functionCalls(cand, mcp)...)
+	var ignore cassette.IgnorePaths
+	if h, err := cassette.FindHeader(base); err == nil {
+		ignore = cassette.ParseIgnore(h.Rules.Ignore)
+	}
+	bc := append(toolCalls(base, ignore), functionCalls(base, mcp)...)
+	cc := append(toolCalls(cand, ignore), functionCalls(cand, mcp)...)
 	r.Metrics["baseline_tool_calls"] = len(bc)
 	r.Metrics["candidate_tool_calls"] = len(cc)
 	r.Checks = append(r.Checks, structural(bc, cc)...)

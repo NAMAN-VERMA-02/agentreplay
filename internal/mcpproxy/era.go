@@ -1,8 +1,6 @@
 // Package mcpproxy records and replays one MCP stdio connection.
 package mcpproxy
 
-import "github.com/NAMAN-VERMA-02/agentreplay/internal/cassette"
-
 // Era is the MCP protocol generation spoken on a connection.
 type Era string
 
@@ -98,7 +96,7 @@ func Normalize(v any) any {
 
 // toolKey identifies a request in test mode: method, and for tools/call the tool
 // name and canonical arguments. Per-request _meta is deliberately not part of it.
-func toolKey(redacted any) string {
+func (s *Shim) toolKey(redacted any) string {
 	msg, _ := redacted.(map[string]any)
 	method, _ := msg["method"].(string)
 	if method != "tools/call" {
@@ -106,5 +104,5 @@ func toolKey(redacted any) string {
 	}
 	params, _ := msg["params"].(map[string]any)
 	name, _ := params["name"].(string)
-	return method + "|" + name + "|" + string(cassette.Canonical(params["arguments"]))
+	return method + "|" + name + "|" + s.cfg.Pipe.Ignore.ToolArgsKey(msg)
 }
