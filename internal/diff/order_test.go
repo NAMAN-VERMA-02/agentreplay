@@ -210,6 +210,21 @@ func TestOrderFindsTheServerOfACall(t *testing.T) {
 	})
 }
 
+// An ignored argument differs in every run. It must not hide a changed order.
+func TestOrderLeavesOutIgnoredArguments(t *testing.T) {
+	run := func(ts int, names ...string) []*cassette.Event {
+		var turns [][]use
+		for _, n := range names {
+			server := map[string]string{"backup": "a", "delete": "b"}[n]
+			turns = append(turns, []use{{server: server, name: n, args: fmt.Sprintf(`{"db":1,"ts":%d}`, ts)}})
+		}
+		header := &cassette.Event{EventType: cassette.Header, Meta: m{"rules": m{"ignore": []string{"params.arguments.ts"}}}}
+		return append([]*cassette.Event{header}, chat(turns...)...)
+	}
+	checkOrder(t, run(1, "backup", "delete"), run(2, "delete", "backup"), Changed, swapped1)
+	checkOrder(t, run(1, "backup", "delete"), run(2, "backup", "delete"), Same, "1 pair(s) of calls in the same proven order")
+}
+
 func TestOrderAcrossConversations(t *testing.T) {
 	two := func(ids1, ids2 string, first, second []use) []*cassette.Event {
 		evs := talk(nil, llmproxy.OpenAI, all, fresh(ids1), first)

@@ -334,7 +334,7 @@ func Compare(mode string, base, cand []*cassette.Event, pol *Policy) Report {
 	seqs := structural(bc, cc)
 	r.Checks = append(r.Checks, seqs...)
 	if !slices.ContainsFunc(seqs, func(c Check) bool { return !c.Pass }) { // else the calls can't be paired up
-		c, notes := orderBetween(base, cand, bc, mcp)
+		c, notes := orderBetween(base, cand, bc, mcp, ignore)
 		if c != nil {
 			r.Checks = append(r.Checks, *c)
 		}

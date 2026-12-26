@@ -48,7 +48,7 @@ func (o runOrder) follows(b, a *ask) bool { return o.answered[b.ev][a] && !o.ans
 // orderBetween compares the order of calls on different connections. Each connection must have
 // the same sequence in both runs, or the nth call would not be the same call. The check is nil
 // if no order is proven in both runs.
-func orderBetween(base, cand []*cassette.Event, calls []ToolCall, mcp map[string]map[string]bool) (*Check, []string) {
+func orderBetween(base, cand []*cassette.Event, calls []ToolCall, mcp map[string]map[string]bool, ignore cassette.IgnorePaths) (*Check, []string) {
 	pairs, onConn := 0, map[string]int{}
 	for i, c := range calls {
 		pairs += i - onConn[c.Conn]
@@ -57,7 +57,7 @@ func orderBetween(base, cand []*cassette.Event, calls []ToolCall, mcp map[string
 	if pairs == 0 {
 		return nil, nil
 	}
-	b, c := orderOf(base, mcp), orderOf(cand, mcp)
+	b, c := orderOf(base, mcp, ignore), orderOf(cand, mcp, ignore)
 	var slots []slot
 	for s := range b.asks {
 		if c.asks[s] != nil {
@@ -108,7 +108,7 @@ func firstFew(lines []string) []string {
 	return append(slices.Clone(lines[:most]), fmt.Sprintf("and %d more like this", len(lines)-most))
 }
 
-func orderOf(evs []*cassette.Event, mcp map[string]map[string]bool) runOrder {
+func orderOf(evs []*cassette.Event, mcp map[string]map[string]bool, ignore cassette.IgnorePaths) runOrder {
 	var asks []*ask
 	links := map[*cassette.Event]llmproxy.Links{}
 	callID, responseID := unique[ask]{}, unique[cassette.Event]{}
@@ -166,7 +166,7 @@ func orderOf(evs []*cassette.Event, mcp map[string]map[string]bool) runOrder {
 		known(a.ev)
 	}
 
-	for s, group := range callsMade(evs, asks, mcp) {
+	for s, group := range callsMade(evs, asks, mcp, ignore) {
 		for _, a := range group {
 			earlier, later := 0, 0
 			for _, other := range group {
@@ -188,20 +188,20 @@ func orderOf(evs []*cassette.Event, mcp map[string]map[string]bool) runOrder {
 // callsMade finds the calls that the asks led to. It leaves out every call for which the asks
 // and the calls a server received do not match one to one: the client refused one, the agent
 // made one without the model, or the name fits two servers.
-func callsMade(evs []*cassette.Event, asks []*ask, mcp map[string]map[string]bool) map[slot][]*ask {
+func callsMade(evs []*cassette.Event, asks []*ask, mcp map[string]map[string]bool, ignore cassette.IgnorePaths) map[slot][]*ask {
 	received := map[slot]int{}
-	for _, c := range ToolCalls(evs) {
+	for _, c := range toolCalls(evs, ignore) {
 		received[slot{conn: c.Conn, key: withoutEmptyArgs(c.Name, c.Key)}]++
 	}
 	made, unclear := map[slot][]*ask{}, map[slot]bool{}
 	for _, a := range asks {
-		args := string(cassette.Canonical(a.call.Args))
 		tools := servedByMCP(a.call.Name, mcp)
 		if len(tools) == 0 { // the agent's own function: the ask is all there is to see
-			s := slot{conn: a.ev.ConnectionID, key: a.call.Name + args}
+			s := slot{conn: a.ev.ConnectionID, key: a.call.Name + string(cassette.Canonical(a.call.Args))}
 			made[s] = append(made[s], a)
 			received[s]++
 		}
+		args := ignore.ToolArgsKey(map[string]any{"params": map[string]any{"arguments": a.call.Args}}) // as in toolCalls
 		var fits []slot
 		for _, t := range tools {
 			if s := (slot{conn: t.conn, key: withoutEmptyArgs(t.name, t.name+args)}); received[s] > 0 {
