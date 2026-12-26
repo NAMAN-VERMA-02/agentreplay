@@ -67,11 +67,11 @@ func TestMCPCallsAreNotCountedTwice(t *testing.T) {
 		"read_file": true, "mcp__my_files__read_file": true, "my-files-read_file": true,
 		"local_read_file": false, "research": false, "Bash": false,
 	} {
-		if got := servedByMCP(name, mcp); got != want {
+		if got := len(servedByMCP(name, mcp)) > 0; got != want {
 			t.Errorf("servedByMCP(%q) = %v, want %v", name, got, want)
 		}
 	}
-	if servedByMCP("local_read_file", map[string]map[string]bool{"mcp-फाइल": {"read_file": true}}) {
+	if len(servedByMCP("local_read_file", map[string]map[string]bool{"mcp-फाइल": {"read_file": true}})) > 0 {
 		t.Error("a server name without latin letters hides every prefix")
 	}
 }

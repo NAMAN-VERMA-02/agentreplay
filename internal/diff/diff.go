@@ -192,20 +192,25 @@ func mcpTools(runs ...[]*cassette.Event) map[string]map[string]bool {
 
 var nameSep = regexp.MustCompile(`[^a-z0-9]+`)
 
-// servedByMCP reports whether a tool the model named runs on an MCP server. Agents pass
-// the name on as it is or with the server's name in front (mcp__files__read_file). A
-// prefix without the server's name does not count: hiding a call is worse than checking it twice.
-func servedByMCP(name string, tools map[string]map[string]bool) bool {
+// serverTool is a tool on one MCP connection.
+type serverTool struct{ conn, name string }
+
+// servedByMCP lists the MCP tools that a name used by the model can stand for; none means
+// that no MCP server runs it. Agents pass the name on as it is or with the server's name in
+// front (mcp__files__read_file). A prefix without the server's name does not count: hiding a
+// call is worse than checking it twice.
+func servedByMCP(name string, tools map[string]map[string]bool) []serverTool {
+	var out []serverTool
 	norm := func(s string) string { return nameSep.ReplaceAllString(strings.ToLower(s), "_") }
 	for conn, names := range tools {
 		server := strings.Trim(norm(strings.TrimPrefix(conn, "mcp-")), "_") // empty for a name like "फाइल"
 		for t := range names {
 			if prefix, ok := strings.CutSuffix(name, t); ok && t != "" && (prefix == "" || server != "" && strings.Contains(norm(prefix), server)) {
-				return true
+				out = append(out, serverTool{conn, t})
 			}
 		}
 	}
-	return false
+	return out
 }
 
 // functionCalls lists the calls the model asked for that no MCP server handles: the
@@ -217,7 +222,7 @@ func functionCalls(evs []*cassette.Event, mcp map[string]map[string]bool) []Tool
 			continue
 		}
 		for _, c := range llmproxy.Calls(e) {
-			if servedByMCP(c.Name, mcp) {
+			if len(servedByMCP(c.Name, mcp)) > 0 {
 				continue
 			}
 			args, _ := c.Args.(map[string]any)
