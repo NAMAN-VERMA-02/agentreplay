@@ -225,7 +225,9 @@ parse, drop volatile fields, redact, canonical JSON (sorted keys), SHA-256.
   account and session ids Claude Code puts in `metadata.user_id`) and progress tokens. Everything else stays in the hash: model, messages, tools,
   generation parameters, user ids, metadata, and in the modern era the per-request
   protocol version and client capabilities. Add `ignore` paths in `--redact` for
-  anything else, such as timestamps.
+  anything else, such as timestamps. For example, `ignore: [params.arguments.ts]`
+  excludes `ts` from MCP fixture matching and structural comparisons. The cassette
+  still stores the argument and a policy can still check it.
 - **LLM calls** replay in order on each provider lane. A call that doesn't match the
   next recorded one is answered with HTTP 409 and reported as a divergence that names the
   first field that differs. The response tells SDKs not to retry.

@@ -11,7 +11,7 @@ import (
 // parse -> normalize volatile fields -> redact -> canonical JSON -> hash.
 type Pipeline struct {
 	Red    *redact.Redactor
-	ignore [][]string
+	Ignore IgnorePaths
 }
 
 // NewPipeline builds a pipeline from a key and rules.
@@ -20,11 +20,27 @@ func NewPipeline(key []byte, rules redact.Rules) (*Pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Pipeline{Red: red}
-	for _, s := range rules.Ignore {
-		p.ignore = append(p.ignore, redact.SplitPath(s))
+	return &Pipeline{Red: red, Ignore: ParseIgnore(rules.Ignore)}, nil
+}
+
+// IgnorePaths are the volatile fields to omit when matching requests.
+type IgnorePaths [][]string
+
+// ParseIgnore compiles the cassette's ignore rules without needing a redaction key.
+func ParseIgnore(paths []string) IgnorePaths {
+	var out IgnorePaths
+	for _, s := range paths {
+		out = append(out, redact.SplitPath(s))
 	}
-	return p, nil
+	return out
+}
+
+// ToolArgsKey applies request-relative paths to an already redacted MCP message.
+// Keep the original arguments for the cassette and explicit policy checks.
+func (paths IgnorePaths) ToolArgsKey(msg map[string]any) string {
+	m, _ := dropPaths(msg, paths, nil).(map[string]any)
+	params, _ := m["params"].(map[string]any)
+	return string(Canonical(params["arguments"]))
 }
 
 // Normalizer removes protocol-specific volatile fields from a decoded value.
@@ -53,7 +69,7 @@ func (p *Pipeline) ProcessValue(v any, norm Normalizer) Processed {
 	if norm != nil {
 		n = norm(v)
 	}
-	n = dropPaths(n, p.ignore, nil)
+	n = dropPaths(n, p.Ignore, nil)
 	canon := Canonical(p.Red.Apply(n))
 	return Processed{Stored: stored, Canonical: canon, Hash: Hash(canon)}
 }
