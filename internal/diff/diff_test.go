@@ -57,6 +57,25 @@ func TestStructuralChangeIsChanged(t *testing.T) {
 	}
 }
 
+func TestStructuralIgnoreUsesBaselineRules(t *testing.T) {
+	save := func(q string, ts int, ignore string) []*cassette.Event {
+		header := &cassette.Event{EventType: cassette.Header, Meta: map[string]any{
+			"rules": map[string]any{"ignore": []string{"params.arguments.ts", ignore}},
+		}}
+		rows := []any{map[string]any{"q": q, "ts": ts}}
+		return append([]*cassette.Event{header}, run("", call{"save", map[string]any{"rows": rows, "ts": ts}})...)
+	}
+	base := save("x", 1, "params.arguments.rows.*.ts")
+	// A policy can still inspect an argument omitted from the structural key.
+	pol := &Policy{Required: []Requirement{{Tool: "save", Arguments: map[string]any{"ts": 2}}}}
+	if r := Compare("diff", base, save("x", 2, "params.arguments.rows.*.q"), pol); r.Verdict != Same {
+		t.Error(Render(r))
+	}
+	if r := Compare("diff", base, save("y", 2, "params.arguments.rows.*.q"), nil); r.Verdict != Changed {
+		t.Error(Render(r))
+	}
+}
+
 func TestContractAndOutputFailures(t *testing.T) {
 	base := run("FILE: /allowed-root/report.pdf", search, read)
 	wrongRoot := call{"search_files", map[string]any{"root": "/etc", "query": "report"}}

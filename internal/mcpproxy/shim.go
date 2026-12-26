@@ -321,7 +321,7 @@ func (s *Shim) loadBaseline() {
 	if s.cfg.Mode == "test" {
 		key = func(e *cassette.Event) string {
 			v, _ := cassette.Decode(e.Request)
-			return toolKey(v)
+			return s.toolKey(v)
 		}
 	}
 	s.pool = cassette.NewPool(exchanges, key)
@@ -387,23 +387,20 @@ func (s *Shim) serveRequest(msg map[string]any, method string) {
 		return
 	}
 
-	var rec *cassette.Event
-	var ok bool
-	if s.cfg.Mode == "replay" {
-		rec, ok = s.pool.Take(proc.Hash)
-	} else {
-		k := toolKey(proc.Stored)
-		rec, ok = s.pool.Take(k)
-		if !ok && method != "tools/call" {
-			rec, ok = s.pool.Last(k) // discovery may be repeated; reuse the recorded answer
-		}
+	key := proc.Hash
+	if s.cfg.Mode == "test" {
+		key = s.toolKey(proc.Stored)
+	}
+	rec, ok := s.pool.Take(key)
+	if !ok && s.cfg.Mode == "test" && method != "tools/call" {
+		rec, ok = s.pool.Last(key) // discovery may be repeated; reuse the recorded answer
 	}
 	if !ok {
 		ev.Response = s.reply(msg["id"], -32000, "agentreplay: no recorded response for this request")
 		s.write(ev)
 		s.send(ev.Response)
 		if s.cfg.Mode == "test" && method == "tools/call" {
-			s.issue("unexpected_tool_call", cassette.ClassChanged, "no baseline fixture for "+toolKey(proc.Stored))
+			s.issue("unexpected_tool_call", cassette.ClassChanged, "no baseline fixture for "+key)
 		} else {
 			s.issue("divergence", cassette.ClassInconclusive, fmt.Sprintf("%s request %d (hash %s) has no matching recorded exchange", method, seq, proc.Hash))
 		}
