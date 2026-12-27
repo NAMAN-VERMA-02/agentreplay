@@ -2,10 +2,12 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -41,6 +43,21 @@ func TestMain(m *testing.M) {
 	case "sleep":
 		os.WriteFile(os.Getenv("AGENTREPLAY_TEST_STARTED"), nil, 0o600)
 		time.Sleep(time.Minute)
+	case "orphan-wrapper":
+		// Start a child that outlives this wrapper and writes a marker file.
+		// agentreplay must kill the whole tree on timeout, not just this process.
+		child := exec.Command(os.Args[0], "-test.run=^$")
+		child.Env = append(os.Environ(), "AGENTREPLAY_TEST_AGENT=orphan-child")
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		_ = os.WriteFile(os.Getenv("AGENTREPLAY_TEST_STARTED"), []byte(fmt.Sprint(child.Process.Pid)), 0o600)
+		time.Sleep(10 * time.Minute)
+	case "orphan-child":
+		time.Sleep(3 * time.Second)
+		_ = os.WriteFile(os.Getenv("AGENTREPLAY_TEST_ORPHAN_FILE"), []byte("orphan"), 0o600)
+		time.Sleep(10 * time.Minute)
 	}
 }
 
@@ -199,5 +216,46 @@ func TestReplacedOutputIsNotRemoved(t *testing.T) {
 	content, err := os.ReadFile(o.Out)
 	if err != nil || string(content) != "replacement" {
 		t.Fatalf("replacement was changed or removed: %q, %v", content, err)
+	}
+}
+
+func TestTimeoutKillsProcessTree(t *testing.T) {
+	dir := t.TempDir()
+	orphan := filepath.Join(dir, "orphan.txt")
+	started := filepath.Join(dir, "started")
+	t.Setenv("AGENTREPLAY_TEST_ORPHAN_FILE", orphan)
+	t.Setenv("AGENTREPLAY_TEST_STARTED", started)
+
+	o := options(t, "record", "orphan-wrapper")
+	o.Out = filepath.Join(dir, "c.jsonl")
+	o.Timeout = 2 * time.Second
+
+	start := time.Now()
+	rep := Run(o)
+	if rep.Verdict != diff.Inconclusive {
+		t.Fatalf("verdict = %s, want inconclusive (%s)", rep.Verdict, rep.Reason)
+	}
+	foundTimeout := false
+	for _, issue := range rep.Issues {
+		if issue.Kind == "agent_timeout" {
+			foundTimeout = true
+			break
+		}
+	}
+	if !foundTimeout {
+		t.Fatalf("expected agent_timeout issue, got %+v", rep.Issues)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Fatalf("timeout took too long: %s", elapsed)
+	}
+
+	// The wrapper was killed by the timeout. The child it spawned must not
+	// survive and write the marker file after the wrapper exits.
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(orphan); err == nil {
+			t.Fatalf("orphan child outlived timeout and wrote %s", orphan)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

@@ -235,6 +235,7 @@ func run(ctx context.Context, o Options) (diff.Report, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), "ANTHROPIC_BASE_URL="+addr, "OPENAI_BASE_URL="+addr+"/v1", "AGENTREPLAY_MCP_CONFIG="+mcpPath)
 	cmd.Stdout, cmd.Stderr = o.AgentOut, o.AgentOut
+	configureProcessTree(cmd)
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		srv.Close()
@@ -424,10 +425,10 @@ func waitAgent(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, onTime
 	select {
 	case err = <-done:
 	case <-ctx.Done():
-		cmd.Process.Kill()
+		_ = killProcessTree(cmd.Process)
 		err = <-done
 	case <-time.After(timeout):
-		cmd.Process.Kill()
+		_ = killProcessTree(cmd.Process)
 		err = <-done
 		onTimeout()
 	}
