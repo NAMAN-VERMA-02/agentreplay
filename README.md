@@ -183,6 +183,10 @@ output:                        # the agent's final answer
   expected: ["FILE: /allowed-root/report.pdf", "BACKUP: missing"]
 ```
 
+`forbidden` entries are glob patterns: `*` matches any part of a tool name, so
+`delete_*` forbids `delete_file`; a plain name such as `delete_file` matches only
+that tool. A malformed pattern is rejected when the policy loads.
+
 Checks run at three levels: **structural** (tool sequence, arguments and order against
 the baseline), **contract** (required and forbidden tools) and **output**. The default
 output mode is `ignore`, because a reworded answer is usually not a regression; put
