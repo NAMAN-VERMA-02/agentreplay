@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -94,6 +95,11 @@ func (p *Policy) validate() error {
 		}
 	default:
 		return fmt.Errorf("unknown output mode %q (want ignore, exact, contains or regex)", p.Output.Mode)
+	}
+	for _, f := range p.Forbidden {
+		if _, err := path.Match(f, ""); err != nil {
+			return fmt.Errorf("forbidden pattern %q: %w", f, err)
+		}
 	}
 	for _, r := range p.Required {
 		if r.Tool == "" {
@@ -349,8 +355,10 @@ func Compare(mode string, base, cand []*cassette.Event, pol *Policy) Report {
 		for _, f := range pol.Forbidden {
 			c := Check{Level: "contract", Name: "forbidden " + f, Pass: true}
 			for _, call := range cc {
-				if call.Name == f {
-					c.Pass, c.Detail, hard = false, fmt.Sprintf("called %s(%s)", f, argsText(call.Args)), true
+				// validate rejects malformed patterns at load time, so an
+				// error here can only come from a directly built Policy.
+				if matched, _ := path.Match(f, call.Name); matched {
+					c.Pass, c.Detail, hard = false, fmt.Sprintf("called %s(%s)", call.Name, argsText(call.Args)), true
 					break
 				}
 			}
