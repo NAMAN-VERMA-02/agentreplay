@@ -98,6 +98,37 @@ func TestForbiddenCallBeatsInconclusive(t *testing.T) {
 	}
 }
 
+func TestForbiddenPatterns(t *testing.T) {
+	base := run("", search)
+	for _, tc := range []struct {
+		pattern, tool string
+		pass          bool
+	}{
+		{"delete_*", "delete_file", false},
+		{"delete_file", "delete_files", true},
+		{"delete_*", "delete", true},
+		{"delete_*", "delete_", false},
+	} {
+		cand := run("", search, call{tc.tool, map[string]any{"path": "/x"}})
+		r := Compare("test", base, cand, &Policy{Forbidden: []string{tc.pattern}})
+		var got *Check
+		for i := range r.Checks {
+			if r.Checks[i].Name == "forbidden "+tc.pattern {
+				got = &r.Checks[i]
+			}
+		}
+		if got == nil {
+			t.Fatalf("pattern %q: no forbidden check\n%s", tc.pattern, Render(r))
+		}
+		if got.Pass != tc.pass {
+			t.Errorf("pattern %q vs call %q: pass = %v, want %v (%s)", tc.pattern, tc.tool, got.Pass, tc.pass, got.Detail)
+		}
+		if !tc.pass && !strings.Contains(got.Detail, "called "+tc.tool+"(") {
+			t.Errorf("pattern %q vs call %q: detail %q does not name the called tool", tc.pattern, tc.tool, got.Detail)
+		}
+	}
+}
+
 func TestInconclusiveBeatsSoftDifferences(t *testing.T) {
 	base := run("FILE: /allowed-root/report.pdf", search, read)
 	cand := append(run("", search), cassette.NewIssue("r", "llm", "unsupported_streaming", cassette.ClassInconclusive, ""))
@@ -133,6 +164,7 @@ func TestPolicyFileValidation(t *testing.T) {
 		"output: {mode: fuzzy}\n",
 		"output: {mode: contains}\n",
 		"required:\n  - tool: x\n    arguments: {a: {startswith: b}}\n",
+		"forbidden: [\"[\"]\n",
 		"requird: []\n",
 	} {
 		if _, err := LoadPolicy(write(bad)); err == nil {
