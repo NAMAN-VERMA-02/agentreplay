@@ -152,8 +152,11 @@ func TestStructuralOnlyScopeIsAnnounced(t *testing.T) {
 func TestPolicyFileValidation(t *testing.T) {
 	dir := t.TempDir()
 	write := func(s string) string {
+		t.Helper()
 		p := filepath.Join(dir, "p.yaml")
-		os.WriteFile(p, []byte(s), 0o600)
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		return p
 	}
 	good := write("required:\n  - tool: search_files\n    arguments: {root: {prefix: /allowed-root}}\nforbidden: [delete_file]\noutput: {mode: contains, expected: [\"FILE:\"]}\n")
@@ -170,5 +173,33 @@ func TestPolicyFileValidation(t *testing.T) {
 		if _, err := LoadPolicy(write(bad)); err == nil {
 			t.Errorf("accepted bad policy: %s", bad)
 		}
+	}
+
+	for _, tc := range []struct {
+		name, yaml string
+		want       []string
+	}{
+		{"missing mode", `output: {expected: ["FILE: /allowed-root/report.pdf"]}`, []string{"expected", "mode", "exact", "contains", "regex"}},
+		{"ignore mode", `output: {mode: ignore, expected: ["FILE: /allowed-root/report.pdf"]}`, []string{"expected", "mode", "exact", "contains", "regex"}},
+		{"empty file", "", []string{"no rules"}},
+		{"comments only", "# Add rules here\n", []string{"no rules"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadPolicy(write(tc.yaml))
+			if err == nil {
+				t.Fatal("expected policy to be rejected")
+			}
+			for _, text := range tc.want {
+				if !strings.Contains(err.Error(), text) {
+					t.Errorf("error %q should mention %q", err, text)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadExamplePolicy(t *testing.T) {
+	if _, err := LoadPolicy(filepath.Join("..", "..", "examples", "agentreplay.yaml")); err != nil {
+		t.Fatal(err)
 	}
 }
