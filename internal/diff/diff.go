@@ -6,6 +6,7 @@ package diff
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"regexp"
@@ -74,6 +75,9 @@ func LoadPolicy(path string) (*Policy, error) {
 	dec := yaml.NewDecoder(strings.NewReader(string(b)))
 	dec.KnownFields(true)
 	if err := dec.Decode(&p); err != nil {
+		if err == io.EOF {
+			return nil, fmt.Errorf("policy %s: file has no rules", path)
+		}
 		return nil, fmt.Errorf("policy %s: %w", path, err)
 	}
 	return &p, p.validate()
@@ -81,7 +85,11 @@ func LoadPolicy(path string) (*Policy, error) {
 
 func (p *Policy) validate() error {
 	switch p.Output.Mode {
-	case "", "ignore", "exact":
+	case "", "ignore":
+		if p.Output.Expected != nil {
+			return fmt.Errorf("output.expected requires output.mode to be exact, contains or regex")
+		}
+	case "exact":
 	case "contains", "regex":
 		if len(p.Output.Expected) == 0 {
 			return fmt.Errorf("output mode %q needs expected values", p.Output.Mode)
